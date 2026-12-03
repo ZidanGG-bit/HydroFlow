@@ -3,7 +3,7 @@ Dashboard Penjualan dengan panel admin tersembunyi.
 
 Jalankan      : streamlit run app.py
 Login         : semua pengunjung wajib masuk dengan akun Google (lihat .streamlit/secrets.toml.example)
-Buka admin    : tekan Ctrl + Alt + K, lalu masukkan PIN. Salah PIN 3 kali = akun Google diblokir
+Buka admin    : komputer Ctrl + Alt + K, HP ketuk logo di sidebar 5 kali, lalu masukkan PIN. Salah PIN 3 kali = akun Google diblokir
 Atur PIN      : .streamlit/secrets.toml  ->  ADMIN_PIN = "pin-rahasiamu"
                 (atau variabel lingkungan ADMIN_PIN). Bawaan: admin123
 Penyimpanan   : folder data_dashboard/ di samping app.py
@@ -19,6 +19,7 @@ import threading
 import uuid
 import warnings
 import zlib
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -71,6 +72,10 @@ LABEL_BAWAAN = {
     "dim2": "Kategori",
     "satuan": "order",
 }
+
+LIVE_BAWAAN = {"topik": "", "label1": "Sensor 1", "label2": "Sensor 2", "ambang": 50.0, "refresh": 2, "offline": 15}
+RENTANG_LIVE = {"15 menit": 15, "1 jam": 60, "6 jam": 360, "24 jam": 1440}
+KUNCI_LIVE = ("sensor1", "sensor2", "servo", "relay", "status")
 
 esc = html.escape
 
@@ -324,7 +329,7 @@ div[data-testid="stElementContainer"]:has(iframe[height="0"]), div[data-testid="
 
 /* sidebar */
 section[data-testid="stSidebar"] { background:var(--sisi); border-right:1px solid var(--garis); }
-.brand { display:flex; align-items:center; gap:11px; margin:2px 0 10px; }
+.brand { display:flex; align-items:center; gap:11px; margin:2px 0 10px; user-select:none; -webkit-user-select:none; }
 .brand .logo { width:34px; height:34px; border-radius:9px; background:var(--utama); color:#F4FBF9;
                display:grid; place-items:center; font-weight:800; font-size:16px; }
 .brand .nama { font-size:15px; font-weight:700; line-height:1.2; color:var(--tinta); }
@@ -342,6 +347,8 @@ kbd { background:#1F2E2C; border:1px solid var(--garis2); border-bottom-width:2p
 .pil { border:1px solid var(--garis); background:var(--panel); border-radius:999px; padding:5px 13px;
        font-size:12.5px; font-weight:600; color:#B7C5C2; }
 .pil.aksen { background:rgba(var(--aksen-rgb),.12); border-color:rgba(var(--aksen-rgb),.32); color:var(--aksen); }
+.pil.on { background:rgba(52,211,153,.14); border-color:rgba(52,211,153,.35); color:#5EE0A8; }
+.pil.off { background:rgba(248,113,113,.14); border-color:rgba(248,113,113,.35); color:#FF9D9D; }
 
 /* KPI: kartu pertama diisi warna aksen, sisanya panel gelap */
 .kpi { position:relative; overflow:hidden; background:var(--panel); border:1px solid var(--garis); border-radius:14px;
@@ -440,20 +447,37 @@ HOTKEY_JS = """
 <script>
 (function () {
   var p = window.parent;
-  if (p.__dashAdminHotkey) return;
-  p.__dashAdminHotkey = true;
+  if (p.__dashAdminPintasan) return;
+  p.__dashAdminPintasan = true;
+
+  function tekanToggle() {
+    var doc = p.document;
+    var btn = doc.querySelector(".st-key-toggle_admin button");
+    if (!btn) {
+      btn = Array.prototype.slice.call(doc.querySelectorAll("button"))
+        .filter(function (b) { return b.innerText.trim() === "toggle_admin"; })[0];
+    }
+    if (btn) btn.click();
+  }
+
+  // Komputer: Ctrl + Alt + K
   p.document.addEventListener("keydown", function (e) {
     if (e.repeat) return;
     if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.code === "KeyK") {
       e.preventDefault();
-      var doc = p.document;
-      var btn = doc.querySelector(".st-key-toggle_admin button");
-      if (!btn) {
-        btn = Array.prototype.slice.call(doc.querySelectorAll("button"))
-          .filter(function (b) { return b.innerText.trim() === "toggle_admin"; })[0];
-      }
-      if (btn) btn.click();
+      tekanToggle();
     }
+  }, true);
+
+  // HP: ketuk logo di sidebar 5 kali dalam 3 detik
+  var ketukan = 0, waktu = null;
+  p.document.addEventListener("click", function (e) {
+    var el = e.target && e.target.closest ? e.target.closest(".brand") : null;
+    if (!el) return;
+    ketukan += 1;
+    clearTimeout(waktu);
+    waktu = setTimeout(function () { ketukan = 0; }, 3000);
+    if (ketukan >= 5) { ketukan = 0; tekanToggle(); }
   }, true);
 })();
 </script>
@@ -501,7 +525,7 @@ def data_simulasi() -> pd.DataFrame:
 def baca_file(path: str, mtime: float) -> pd.DataFrame:
     if path.lower().endswith((".xlsx", ".xls")):
         return pd.read_excel(path)
-    return pd.read_csv(path, sep=None, engine="python")
+    return pd.read_csv(path, sep=None, engine="python", encoding_errors="replace")
 
 
 def ke_tanggal(s: pd.Series) -> pd.Series:
@@ -973,6 +997,538 @@ def render_dashboard(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Dashboard live dari ESP32 (data masuk lewat MQTT)
+# ---------------------------------------------------------------------------
+class HubMqtt:
+    """Satu koneksi MQTT yang hidup selama aplikasi berjalan dan menyimpan data terbaru di memori."""
+
+    def __init__(self, host: str, port: int, user, sandi, tls: bool, transport: str):
+        self._kunci = threading.Lock()
+        self._baris: dict[str, deque] = {}
+        self._keadaan: dict[str, dict] = {}
+        self._pesan_terakhir: dict[str, pd.Timestamp] = {}
+        self.terhubung = False
+        self.galat = ""
+        self.alamat = f"{host}:{port}"
+
+        import paho.mqtt.client as mqtt  # dipasang lewat requirements.txt
+
+        cid = "dashboard-" + uuid.uuid4().hex[:8]
+        try:
+            klien = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid, transport=transport)
+        except AttributeError:  # paho-mqtt 1.x
+            klien = mqtt.Client(client_id=cid, transport=transport)
+        if user:
+            klien.username_pw_set(user, sandi or None)
+        if tls:
+            klien.tls_set()
+        if transport == "websockets":
+            klien.ws_set_options(path="/mqtt")
+        klien.on_connect = self._saat_konek
+        klien.on_disconnect = self._saat_putus
+        klien.on_message = self._saat_pesan
+        klien.reconnect_delay_set(min_delay=1, max_delay=30)
+        self._klien = klien
+        klien.connect_async(host, port, keepalive=30)
+        klien.loop_start()
+
+    def langganan(self, dasar: str) -> None:
+        with self._kunci:
+            if dasar in self._baris:
+                return
+            self._baris[dasar] = deque(maxlen=100_000)
+            self._keadaan[dasar] = {}
+        if self.terhubung:
+            self._klien.subscribe(f"{dasar}/#")
+
+    def _saat_konek(self, klien, userdata, flags, rc, properties=None) -> None:
+        gagal = rc.is_failure if hasattr(rc, "is_failure") else rc != 0
+        if gagal:
+            self.terhubung = False
+            self.galat = f"Ditolak broker ({rc})"
+            return
+        self.terhubung, self.galat = True, ""
+        with self._kunci:
+            dasar_semua = list(self._baris)
+        for dasar in dasar_semua:
+            klien.subscribe(f"{dasar}/#")
+
+    def _saat_putus(self, klien, userdata, *args) -> None:
+        self.terhubung = False
+        self.galat = "Koneksi ke broker terputus, mencoba menyambung lagi"
+
+    @staticmethod
+    def _ubah(nama: str, teks: str) -> float:
+        if nama in ("sensor1", "sensor2"):
+            try:
+                v = float(teks)
+            except ValueError:
+                return np.nan
+            return v if v > 0 else np.nan  # -1 = sensor tidak terbaca
+        if nama == "servo":
+            try:
+                return float(teks)
+            except ValueError:
+                return np.nan
+        t = teks.upper()
+        return 1.0 if t == "ON" else (0.0 if t == "OFF" else np.nan)
+
+    def _saat_pesan(self, klien, userdata, pesan) -> None:
+        topik = pesan.topic
+        with self._kunci:
+            dasar = next((d for d in self._baris if topik.startswith(d + "/")), None)
+        if dasar is None:
+            return
+        nama = topik[len(dasar) + 1:]
+        if nama not in KUNCI_LIVE:
+            return
+        nilai = self._ubah(nama, pesan.payload.decode("utf-8", "ignore").strip())
+        sekarang = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None)
+        with self._kunci:
+            kead = self._keadaan[dasar]
+            kead[nama] = nilai
+            if pesan.retain:  # pesan lama yang disimpan broker, bukan tanda perangkat sedang hidup
+                return
+            self._pesan_terakhir[dasar] = sekarang
+            baris = self._baris[dasar]
+            if nama == "sensor1" or not baris:
+                baris.append({"waktu": sekarang, **{k: kead.get(k, np.nan) for k in KUNCI_LIVE}})
+            else:
+                baris[-1][nama] = nilai
+
+    def ambil(self, dasar: str, menit: int):
+        mulai = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None) - pd.Timedelta(minutes=menit)
+        terpilih: list[dict] = []
+        with self._kunci:
+            for b in reversed(self._baris.get(dasar, ())):
+                if b["waktu"] < mulai:
+                    break
+                terpilih.append(dict(b))
+            kead = dict(self._keadaan.get(dasar, {}))
+            terakhir = self._pesan_terakhir.get(dasar)
+        terpilih.reverse()
+        df = pd.DataFrame(terpilih, columns=["waktu", *KUNCI_LIVE])
+        return df, dict(terhubung=self.terhubung, galat=self.galat, alamat=self.alamat, terakhir=terakhir, keadaan=kead)
+
+
+@st.cache_resource(show_spinner=False)
+def hub_mqtt(host: str, port: int, user, sandi, tls: bool, transport: str) -> HubMqtt:
+    return HubMqtt(host, port, user, sandi, tls, transport)
+
+
+def pengaturan_mqtt() -> dict:
+    return dict(
+        host=str(rahasia("MQTT_HOST") or "broker.emqx.io"),
+        port=int(rahasia("MQTT_PORT") or 1883),
+        user=(str(rahasia("MQTT_USERNAME")) if rahasia("MQTT_USERNAME") else None),
+        sandi=(str(rahasia("MQTT_PASSWORD")) if rahasia("MQTT_PASSWORD") else None),
+        tls=str(rahasia("MQTT_TLS") or "").lower() in ("1", "true", "ya", "yes"),
+        transport="websockets" if str(rahasia("MQTT_TRANSPORT") or "").lower().startswith("web") else "tcp",
+    )
+
+
+def ambil_live(dasar: str, menit: int):
+    hub = hub_mqtt(**pengaturan_mqtt())
+    hub.langganan(dasar)
+    return hub.ambil(dasar, menit)
+
+
+def umur_teks(detik: float) -> str:
+    detik = max(0, int(detik))
+    if detik < 60:
+        return f"{detik} detik lalu"
+    if detik < 3600:
+        return f"{detik // 60} menit lalu"
+    if detik < 86400:
+        return f"{detik // 3600} jam lalu"
+    return f"{detik // 86400} hari lalu"
+
+
+def teks_bool(x, ya: str, tidak: str) -> str:
+    return "-" if pd.isna(x) else (ya if x >= 0.5 else tidak)
+
+
+def ringkas_live(df: pd.DataFrame, menit: int) -> pd.DataFrame:
+    if menit <= 60 or df.empty:
+        return df
+    agg = {"sensor1": "mean", "sensor2": "mean", "servo": "max", "relay": "max", "status": "max"}
+    return df.set_index("waktu").resample("1min" if menit <= 360 else "5min").agg(agg).dropna(how="all").reset_index()
+
+
+def kartu_live(label: str, nilai: str, ket: str, seri: pd.Series, utama: bool, pal: dict) -> str:
+    warna = "#F4FBF9" if utama else pal["terang"]
+    return (
+        f'<div class="kpi{" utama" if utama else ""}">{sparkline(seri.dropna(), warna)}'
+        f'<div class="label">{esc(label)}</div><div class="nilai">{esc(nilai)}</div>'
+        f'<div class="baris"><span class="ket">{esc(ket)}</span></div></div>'
+    )
+
+
+def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict) -> go.Figure:
+    fig = go.Figure()
+    fig.add_scatter(x=df["waktu"], y=df["sensor1"], name=l1, mode="lines", connectgaps=False,
+                    line=dict(color=pal["terang"], width=2.5), hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>")
+    fig.add_scatter(x=df["waktu"], y=df["sensor2"], name=l2, mode="lines", connectgaps=False,
+                    line=dict(color="#8FB5AE", width=2.5), hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>")
+    fig.add_hline(y=ambang, line=dict(color="#7F918D", width=1.5, dash="dash"),
+                  annotation_text=f"Ambang {ambang:.0f} cm", annotation_position="top left",
+                  annotation_font=dict(color="#93A5A1", size=11))
+    fig.update_yaxes(ticksuffix=" cm", rangemode="tozero")
+    fig.update_xaxes(tickformat="%H:%M", hoverformat="%d/%m %H:%M:%S")
+    fig.update_layout(hovermode="x unified")
+    return tata(fig, 330)
+
+
+def g_live_status(df: pd.DataFrame, pal: dict) -> go.Figure:
+    fig = go.Figure()
+    for kolom, nama, warna, garis in (("relay", "Relay dan LED", pal["terang"], "solid"), ("status", "Sistem", "#8FB5AE", "dot")):
+        fig.add_scatter(x=df["waktu"], y=df[kolom], name=nama, mode="lines", line=dict(color=warna, width=2.2, shape="hv", dash=garis),
+                        text=[teks_bool(v, "Hidup", "Mati") for v in df[kolom]],
+                        hovertemplate="%{text}<extra>%{fullData.name}</extra>")
+    fig.update_yaxes(range=[-0.15, 1.15], tickvals=[0, 1], ticktext=["Mati", "Hidup"])
+    fig.update_xaxes(tickformat="%H:%M", hoverformat="%d/%m %H:%M:%S")
+    fig.update_layout(hovermode="x unified")
+    return tata(fig, 330)
+
+
+def g_live_servo(df: pd.DataFrame, pal: dict) -> go.Figure:
+    fig = go.Figure()
+    fig.add_scatter(x=df["waktu"], y=df["servo"], name="Servo", mode="lines", line=dict(color=pal["terang"], width=2.5, shape="hv"),
+                    hovertemplate="%{y:.0f}°<extra>Servo</extra>")
+    fig.update_yaxes(ticksuffix="°", rangemode="tozero")
+    fig.update_xaxes(tickformat="%H:%M", hoverformat="%d/%m %H:%M:%S")
+    fig.update_layout(hovermode="x unified")
+    return tata(fig, 330)
+
+
+def filter_live(d: dict) -> dict:
+    st.markdown('<div class="sb-label">Rentang grafik</div>', unsafe_allow_html=True)
+    pilih = st.selectbox("Rentang grafik", list(RENTANG_LIVE), index=1, key=f"rentang_live_{d['id']}",
+                         label_visibility="collapsed")
+    return dict(menit=RENTANG_LIVE[pilih], valid=True)
+
+
+def render_live(d: dict, f: dict, pal: dict) -> None:
+    cfg = {**LIVE_BAWAAN, **(d.get("live") or {})}
+    did, menit = d["id"], f["menit"]
+    l1, l2, ambang = cfg["label1"], cfg["label2"], float(cfg["ambang"])
+    dasar = str(cfg["topik"]).strip().strip("/")
+
+    def kepala(pil: str) -> None:
+        st.markdown(
+            f'<div class="kepala"><div><div class="judul">{esc(d.get("ikon", ""))} {esc(d["nama"])}</div>'
+            f'<div class="sub">{esc(d.get("deskripsi", ""))}</div></div><div class="meta">{pil}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    def isi() -> None:
+        if not dasar:
+            kepala('<span class="pil">Topik belum diisi</span>')
+            st.info("Isi topik MQTT dashboard ini di panel admin (Kelola dashboard, Edit). Nilainya harus sama dengan TOPIC_BASE di sketch ESP32.")
+            return
+        try:
+            df, info = ambil_live(dasar, menit)
+        except ImportError:
+            kepala('<span class="pil off">Paket belum terpasang</span>')
+            st.error("Paket paho-mqtt belum terpasang. Tambahkan baris paho-mqtt ke requirements.txt, lalu deploy ulang.")
+            return
+        except Exception as e:  # noqa: BLE001
+            kepala('<span class="pil off">Gagal terhubung</span>')
+            st.error(f"Tidak bisa memulai koneksi MQTT. {type(e).__name__}: {e}")
+            return
+
+        broker = ('<span class="pil on">Broker terhubung</span>' if info["terhubung"]
+                  else '<span class="pil off">Broker belum terhubung</span>')
+        terakhir = info["terakhir"]
+        if terakhir is None:
+            kepala(broker + '<span class="pil off">Belum ada data</span>')
+            if not info["terhubung"]:
+                st.info(f"Sedang menyambung ke broker {info['alamat']}. {info['galat']}")
+            else:
+                st.info(f"Terhubung ke broker, tetapi belum ada pesan di topik {dasar}/... "
+                        "Pastikan ESP32 menyala dan TOPIC_BASE di sketch sama persis. "
+                        "Riwayat grafik hanya terkumpul selama aplikasi ini berjalan.")
+            return
+
+        umur = (pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None) - terakhir).total_seconds()
+        online = umur <= float(cfg["offline"])
+        perangkat = (f'<span class="pil on">ESP32 online, {umur_teks(umur)}</span>' if online
+                     else f'<span class="pil off">ESP32 offline, data terakhir {umur_teks(umur)}</span>')
+        kepala(broker + perangkat + f'<span class="pil">{len(df)} data</span>'
+               f'<span class="pil">Segar tiap {int(cfg["refresh"])} detik</span>')
+        if df.empty:
+            st.info(f"Tidak ada data dalam {menit} menit terakhir. Pilih rentang yang lebih panjang di sidebar.")
+            return
+
+        kead = info["keadaan"]
+
+        def cm(x) -> str:
+            return "-" if x is None or pd.isna(x) else f"{x:.1f} cm"
+
+        def ambang_txt(x) -> str:
+            return "sensor tidak terbaca" if x is None or pd.isna(x) else ("di bawah ambang" if x < ambang else "di atas ambang")
+
+        s1, s2 = kead.get("sensor1", np.nan), kead.get("sensor2", np.nan)
+        sistem = teks_bool(kead.get("status", np.nan), "ON", "OFF")
+        sudut = kead.get("servo", np.nan)
+        kpi = [
+            (l1, cm(s1), ambang_txt(s1), df["sensor1"].tail(60)),
+            (l2, cm(s2), ambang_txt(s2), df["sensor2"].tail(60)),
+            ("Relay dan LED", teks_bool(kead.get("relay", np.nan), "HIDUP", "MATI"), f"Sistem {sistem}", df["relay"].tail(60)),
+            ("Servo", "-" if pd.isna(sudut) else f"{sudut:.0f}°", f"Sistem {sistem}", df["servo"].tail(60)),
+        ]
+        for kolom, (label, nilai, ket, seri), n in zip(st.columns(4), kpi, range(4)):
+            kolom.markdown(kartu_live(label, nilai, ket, seri, n == 0, pal), unsafe_allow_html=True)
+
+        st.write("")
+        grafik = ringkas_live(df, menit)
+        a, b = st.columns([2, 1])
+        with a:
+            kartu_grafik(did, "live_jarak", "Jarak sensor", "Dalam sentimeter, garis putus-putus adalah ambang", g_live_jarak(grafik, l1, l2, ambang, pal))
+        with b:
+            kartu_grafik(did, "live_status", "Relay dan sistem", "Hidup atau mati dari waktu ke waktu", g_live_status(grafik, pal))
+        c, e = st.columns([1, 2])
+        with c:
+            kartu_grafik(did, "live_servo", "Sudut servo", "Posisi servo dalam derajat", g_live_servo(grafik, pal))
+        with e:
+            with st.container(key=f"kartu_{did}_live_tabel"):
+                st.markdown('<div class="judul-kartu">Data terbaru</div><div class="sub-kartu">20 data terakhir dari ESP32</div>',
+                            unsafe_allow_html=True)
+                baru = df.tail(20).iloc[::-1]
+                tabel = pd.DataFrame({
+                    "Waktu": baru["waktu"].dt.strftime("%H:%M:%S"),
+                    f"{l1} (cm)": baru["sensor1"].round(1),
+                    f"{l2} (cm)": baru["sensor2"].round(1),
+                    "Servo (°)": baru["servo"].round(0),
+                    "Relay": baru["relay"].map(lambda v: teks_bool(v, "Hidup", "Mati")),
+                    "Sistem": baru["status"].map(lambda v: teks_bool(v, "ON", "OFF")),
+                })
+                st.dataframe(tabel, hide_index=True, width="stretch", height=262)
+
+    st.fragment(run_every=int(cfg["refresh"]))(isi)()
+
+
+# ---------------------------------------------------------------------------
+# Dashboard dari berkas log sensor (CSV hasil skrip VS Code)
+# ---------------------------------------------------------------------------
+LED_NAMA = (("led_m", "merah"), ("led_k", "kuning"), ("led_h", "hijau"))
+WARNA_STATUS = (("AMAN", "#5EE0A8"), ("HATI", "#F5C26B"), ("BAHAYA", "#FF9D9D"))
+
+
+def tebak_kolom(opsi: list[str], kata: list[str], hindari=()) -> str | None:
+    for c in opsi:
+        n = c.lower()
+        if any(x in n for x in kata) and not any(h in n for h in hindari):
+            return c
+    return None
+
+
+def bentuk_log(mentah: pd.DataFrame, k: dict) -> pd.DataFrame:
+    """Mengubah tabel mentah menjadi kolom baku: waktu, jarak, status, servo, led_m, led_k, led_h, valid."""
+    for peran in ("tanggal", "jarak"):
+        if k.get(peran) not in mentah.columns:
+            raise KeyError(f"Kolom '{k.get(peran)}' tidak ada di berkas. Periksa pemetaan kolom di panel admin.")
+    kol_tgl = mentah[k["tanggal"]]
+    jam = k.get("jam")
+    pakai_jam = bool(jam) and jam != k["tanggal"] and jam in mentah.columns
+    if pd.api.types.is_datetime64_any_dtype(kol_tgl) and not pakai_jam:
+        waktu = kol_tgl
+    else:
+        teks = kol_tgl.dt.strftime("%Y-%m-%d") if pd.api.types.is_datetime64_any_dtype(kol_tgl) else kol_tgl.astype(str).str.strip()
+        if pakai_jam:
+            teks = teks + " " + mentah[jam].astype(str).str.strip().str.replace(r"[;.]", ":", regex=True)
+        waktu = ke_tanggal(teks)
+
+    out = pd.DataFrame({"waktu": waktu, "jarak": ke_angka(mentah[k["jarak"]])})
+    out.loc[out["jarak"] <= 0, "jarak"] = np.nan  # -1 atau 0 berarti sensor tidak terbaca
+    if k.get("valid") in mentah.columns:
+        v = mentah[k["valid"]].astype(str).str.strip().str.upper()
+        ok = v.isin(["VALID", "TRUE", "1", "1.0", "OK", "YA", "YES"])
+        out.loc[~ok, "jarak"] = np.nan
+        out["valid"] = ok & out["jarak"].notna()
+    else:
+        out["valid"] = out["jarak"].notna()
+
+    if k.get("status") in mentah.columns:
+        st_ = mentah[k["status"]].astype(str).str.strip().str.upper()
+        out["status"] = st_.where(~st_.isin(["", "NAN", "NONE", "NULL"]))
+    else:
+        out["status"] = np.nan
+    if k.get("servo") in mentah.columns:
+        sv = ke_angka(mentah[k["servo"]])
+        out["servo"] = sv.where(sv >= 0)  # -1 berarti belum bergerak atau tidak valid
+    else:
+        out["servo"] = np.nan
+    for kunci, _ in LED_NAMA:
+        out[kunci] = ke_angka(mentah[k[kunci]]) if k.get(kunci) in mentah.columns else np.nan
+
+    out = out.dropna(subset=["waktu"]).sort_values("waktu", kind="stable").reset_index(drop=True)
+    if out.empty:
+        raise ValueError("Tidak ada baris dengan waktu yang terbaca. Periksa kolom tanggal dan jam.")
+    return out
+
+
+@st.cache_data(show_spinner=False)
+def _siapkan_log(spek: str, mtime: float) -> pd.DataFrame:
+    s_ = json.loads(spek)
+    p_ = FOLDER / (s_.get("file") or "")
+    if not s_.get("file") or not p_.exists():
+        raise FileNotFoundError("Berkas log tidak ditemukan. Unggah ulang lewat panel admin (Kelola dashboard, Edit).")
+    mentah = baca_file(str(p_), mtime)
+    mentah.columns = [str(c) for c in mentah.columns]
+    return bentuk_log(mentah, (s_.get("log") or {}).get("kolom", {}))
+
+
+def muat_log(d: dict):
+    try:
+        p_ = FOLDER / (d.get("file") or "")
+        mtime = p_.stat().st_mtime if d.get("file") and p_.exists() else 0.0
+        spek = json.dumps({"file": d.get("file"), "log": d.get("log")}, sort_keys=True)
+        return _siapkan_log(spek, mtime), None
+    except Exception as e:  # noqa: BLE001
+        return None, f"{type(e).__name__}: {e}"
+
+
+def kurangi(df: pd.DataFrame, maks: int = 3000) -> pd.DataFrame:
+    return df if len(df) <= maks else df.iloc[:: int(np.ceil(len(df) / maks))]
+
+
+def warna_status(nama, pal: dict) -> str:
+    n = str(nama).upper()
+    for kunci, w in WARNA_STATUS:
+        if kunci in n:
+            return w
+    return pal["terang"]
+
+
+def led_teks(r) -> str | None:
+    for kolom, nama in LED_NAMA:
+        if r.get(kolom) == 1:
+            return nama
+    if any(pd.notna(r.get(k)) for k, _ in LED_NAMA):
+        return "semua mati"
+    return None
+
+
+def kepala_html(d: dict, pil: str) -> str:
+    return (
+        f'<div class="kepala"><div><div class="judul">{esc(d.get("ikon", ""))} {esc(d["nama"])}</div>'
+        f'<div class="sub">{esc(d.get("deskripsi", ""))}</div></div><div class="meta">{pil}</div></div>'
+    )
+
+
+def g_log_jarak(df: pd.DataFrame, batas: list[float], pal: dict) -> go.Figure:
+    df = kurangi(df)
+    fig = go.Figure()
+    fig.add_scatter(x=df["waktu"], y=df["jarak"], name="Jarak", mode="lines", connectgaps=False,
+                    line=dict(color=pal["terang"], width=2.2), hovertemplate="%{y:.1f} cm<extra>Jarak</extra>")
+    for b in batas:
+        fig.add_hline(y=b, line=dict(color="#7F918D", width=1.3, dash="dash"), annotation_text=f"Batas {b:g} cm",
+                      annotation_position="top left", annotation_font=dict(color="#93A5A1", size=11))
+    fig.update_yaxes(ticksuffix=" cm", rangemode="tozero")
+    fig.update_xaxes(hoverformat="%d/%m %H:%M:%S")
+    fig.update_layout(hovermode="x unified")
+    return tata(fig, 330)
+
+
+def g_log_status(df: pd.DataFrame, pal: dict) -> go.Figure:
+    hitung = df["status"].value_counts()
+    fig = go.Figure(
+        go.Bar(x=list(hitung.index), y=hitung.values, marker_color=[warna_status(n, pal) for n in hitung.index],
+               text=hitung.values, textposition="outside", cliponaxis=False,
+               hovertemplate="%{x}: %{y} data<extra></extra>")
+    )
+    fig.update_yaxes(visible=False, range=[0, float(hitung.max()) * 1.2 if len(hitung) else 1])
+    return tata(fig, 330)
+
+
+def filter_log(d: dict, df: pd.DataFrame) -> dict:
+    did, versi = d["id"], d.get("versi", "0")
+    opsi = {"Semua data": None, "5 menit terakhir": 5, "15 menit terakhir": 15, "1 jam terakhir": 60,
+            "6 jam terakhir": 360, "24 jam terakhir": 1440}
+    st.markdown('<div class="sb-label">Rentang data</div>', unsafe_allow_html=True)
+    pilih = st.selectbox("Rentang data", list(opsi), key=f"rentang_log_{did}_{versi}", label_visibility="collapsed")
+    status = None
+    if df["status"].notna().any():
+        st.markdown('<div class="sb-label">Status</div>', unsafe_allow_html=True)
+        semua = sorted(df["status"].dropna().unique())
+        status = st.multiselect("Status", semua, default=semua, key=f"status_log_{did}_{versi}", label_visibility="collapsed")
+    return dict(menit=opsi[pilih], status=status, valid=True)
+
+
+def render_log(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
+    did = d["id"]
+    batas = [float(b) for b in (d.get("log") or {}).get("batas", []) if b and float(b) > 0]
+    now = df
+    if f["menit"]:
+        now = now[now["waktu"] >= df["waktu"].max() - pd.Timedelta(minutes=f["menit"])]
+    if f["status"] is not None:
+        now = now[now["status"].isin(f["status"]) | now["status"].isna()]
+
+    pil = f'<span class="pil">Berkas {esc(d.get("nama_file") or "log")}</span><span class="pil">{len(now)} data</span>'
+    if not now.empty:
+        pil = (f'<span class="pil aksen">{tgl(now["waktu"].min())} {now["waktu"].min():%H:%M} sampai '
+               f'{now["waktu"].max():%H:%M:%S}</span>') + pil
+    st.markdown(kepala_html(d, pil), unsafe_allow_html=True)
+    if now.empty:
+        st.warning("Tidak ada data untuk filter yang dipilih. Ubah rentang data atau status di sidebar.")
+        return
+
+    akhir = now.iloc[-1]
+    ok = now["jarak"].dropna()
+    led = led_teks(akhir)
+    n_valid = int(now["valid"].sum())
+    kpi = [
+        ("Jarak terakhir", "-" if pd.isna(akhir["jarak"]) else f"{akhir['jarak']:.1f} cm",
+         f"pukul {akhir['waktu']:%H:%M:%S}", now["jarak"].tail(60)),
+        ("Rata-rata jarak", "-" if ok.empty else f"{ok.mean():.1f} cm",
+         "-" if ok.empty else f"min {ok.min():.1f}, maks {ok.max():.1f}", now["jarak"].tail(60)),
+        ("Status terakhir", akhir["status"] if pd.notna(akhir["status"]) else "-",
+         f"LED {led}" if led else "dari kolom status", pd.Series(dtype=float)),
+        ("Data valid", f"{n_valid / len(now) * 100:.0f}%", f"{n_valid} dari {len(now)} data", now["valid"].astype(float).tail(60)),
+    ]
+    for kolom, (label, nilai, ket, seri), n in zip(st.columns(4), kpi, range(4)):
+        kolom.markdown(kartu_live(label, str(nilai), ket, seri, n == 0, pal), unsafe_allow_html=True)
+
+    st.write("")
+    ada_status, ada_servo = now["status"].notna().any(), now["servo"].notna().any()
+    if ada_status:
+        a, b = st.columns([2, 1])
+        with a:
+            kartu_grafik(did, "log_jarak", "Jarak sensor", "Dalam sentimeter, garis putus-putus adalah batas", g_log_jarak(now, batas, pal))
+        with b:
+            kartu_grafik(did, "log_status", "Jumlah data per status", "Banyaknya pembacaan di tiap status", g_log_status(now, pal))
+    else:
+        kartu_grafik(did, "log_jarak", "Jarak sensor", "Dalam sentimeter, garis putus-putus adalah batas", g_log_jarak(now, batas, pal))
+
+    def kartu_tabel() -> None:
+        with st.container(key=f"kartu_{did}_log_tabel"):
+            st.markdown('<div class="judul-kartu">Data terbaru</div><div class="sub-kartu">20 pembacaan terakhir pada rentang terpilih</div>',
+                        unsafe_allow_html=True)
+            baru = now.tail(20).iloc[::-1]
+            tabel = pd.DataFrame({
+                "Waktu": baru["waktu"].dt.strftime("%d/%m %H:%M:%S"),
+                "Jarak (cm)": baru["jarak"].round(1),
+                "Status": baru["status"],
+                "Servo (°)": baru["servo"].round(0),
+                "LED": [led_teks(r) for _, r in baru.iterrows()],
+                "Valid": baru["valid"].map({True: "Ya", False: "Tidak"}),
+            })
+            st.dataframe(tabel, hide_index=True, width="stretch", height=262)
+            st.download_button("Unduh data terfilter (CSV)", data=now.to_csv(index=False).encode("utf-8"),
+                               file_name=f"{d['nama'].lower().replace(' ', '_')}_log.csv", mime="text/csv", key=f"unduh_log_{did}")
+
+    if ada_servo:
+        c, e = st.columns([1, 2])
+        with c:
+            kartu_grafik(did, "log_servo", "Sudut servo", "Posisi servo dalam derajat", g_live_servo(kurangi(now), pal))
+        with e:
+            kartu_tabel()
+    else:
+        kartu_tabel()
+
+
+# ---------------------------------------------------------------------------
 # Panel admin: penyimpanan
 # ---------------------------------------------------------------------------
 def ubah_dashboard(id_: str, **perubahan_: object) -> None:
@@ -1043,7 +1599,11 @@ def simpan_baru(v: dict) -> None:
         "versi": uuid.uuid4().hex[:6], "kolom": v["kolom"], "label": v["label"],
         "format_nilai": v["format_nilai"], "widget": v["widget"],
     }
-    if v["sumber"] == "csv" and v["upload"] is not None:
+    if v["sumber"] == "live":
+        d["live"] = v.get("live")
+    if v["sumber"] == "log":
+        d["log"] = v.get("log")
+    if v["sumber"] in ("csv", "log") and v["upload"] is not None:
         d["file"] = simpan_unggahan(did, v["upload"])
         d["nama_file"] = v["upload"].name
     k["dashboards"].append(d)
@@ -1058,6 +1618,10 @@ def simpan_edit(id_: str, v: dict) -> None:
         kolom=v["kolom"], label=v["label"], format_nilai=v["format_nilai"], widget=v["widget"],
         versi=uuid.uuid4().hex[:6],
     )
+    if v.get("live"):
+        d["live"] = v["live"]
+    if v.get("log"):
+        d["log"] = v["log"]
     if v["upload"] is not None:
         lama = d.get("file")
         d["file"] = simpan_unggahan(id_, v["upload"])
@@ -1075,7 +1639,7 @@ def baca_pratinjau(sumber) -> pd.DataFrame:
     if nama.endswith((".xlsx", ".xls")):
         df = pd.read_excel(sumber, nrows=500)
     else:
-        df = pd.read_csv(sumber, sep=None, engine="python", nrows=500)
+        df = pd.read_csv(sumber, sep=None, engine="python", nrows=500, encoding_errors="replace")
     if hasattr(sumber, "seek"):
         sumber.seek(0)
     df.columns = [str(c) for c in df.columns]
@@ -1103,6 +1667,129 @@ def periksa_kolom(pr: pd.DataFrame, kolom: dict) -> list[str]:
     return pesan
 
 
+def form_live(prefix: str, d: dict, nama: str, ikon: str, deskripsi: str, warna: str) -> dict:
+    cfg = {**LIVE_BAWAAN, **(d.get("live") or {})}
+    mq = pengaturan_mqtt()
+    st.caption(f"Dashboard membaca data dari broker MQTT {mq['host']}:{mq['port']}. Broker diatur lewat Secrets "
+               "(MQTT_HOST, MQTT_PORT, dan bila perlu MQTT_USERNAME, MQTT_PASSWORD, MQTT_TLS).")
+    st.markdown("**Topik dan sensor**")
+    topik = st.text_input("Topik dasar MQTT", cfg["topik"], key=f"{prefix}_topik", placeholder="contoh: wistara-7k2/hydroflow",
+                          help="Harus sama persis dengan TOPIC_BASE di sketch ESP32, tanpa garis miring di akhir.")
+    k1, k2 = st.columns(2)
+    label1 = k1.text_input("Nama sensor ultrasonik 1", cfg["label1"], key=f"{prefix}_label1")
+    label2 = k2.text_input("Nama sensor ultrasonik 2", cfg["label2"], key=f"{prefix}_label2")
+    r1, r2, r3 = st.columns(3)
+    ambang = r1.number_input("Ambang jarak (cm)", min_value=1.0, value=float(cfg["ambang"]), step=1.0, key=f"{prefix}_ambang",
+                             help="Sama dengan THRESHOLD_CM di sketch. Dipakai untuk garis batas di grafik.")
+    refresh = r2.number_input("Segarkan setiap (detik)", min_value=1, max_value=60, value=int(cfg["refresh"]), step=1,
+                              key=f"{prefix}_refresh")
+    offline = r3.number_input("Offline setelah (detik)", min_value=5, max_value=3600, value=int(cfg["offline"]), step=5,
+                              key=f"{prefix}_offline", help="ESP32 dianggap mati bila tidak ada kiriman selama ini.")
+    galat: list[str] = []
+    if not nama.strip():
+        galat.append("Nama dashboard wajib diisi.")
+    t = topik.strip().strip("/")
+    if not t:
+        galat.append("Topik dasar MQTT wajib diisi.")
+    elif any(c in t for c in "#+"):
+        galat.append("Topik tidak boleh mengandung tanda # atau +.")
+    for g in galat:
+        st.warning(g)
+    live = {"topik": t, "label1": label1.strip() or LIVE_BAWAAN["label1"], "label2": label2.strip() or LIVE_BAWAAN["label2"],
+            "ambang": float(ambang), "refresh": int(refresh), "offline": int(offline)}
+    return dict(nama=nama, ikon=ikon.strip(), deskripsi=deskripsi, warna=warna, sumber="live", upload=None, kolom={},
+                label=dict(LABEL_BAWAAN), format_nilai="angka", widget=[], live=live, valid=not galat)
+
+
+def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: str, warna: str) -> dict:
+    cfg = d.get("log") or {}
+    kolom_lama = dict(cfg.get("kolom") or {})
+    st.markdown("**Berkas log dari VS Code**")
+    st.caption("Unggah CSV hasil dataset.py. Tiap baris adalah satu pembacaan sensor.")
+    upload = st.file_uploader("Berkas CSV" if baru else "Ganti berkas CSV (opsional)", type=["csv", "xlsx", "xls"],
+                              key=f"{prefix}_file")
+    pratinjau = None
+    try:
+        if upload is not None:
+            pratinjau = baca_pratinjau(upload)
+        elif not baru and d.get("file") and (FOLDER / d["file"]).exists():
+            pratinjau = baca_pratinjau(FOLDER / d["file"])
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Berkas tidak bisa dibaca: {e}")
+
+    galat: list[str] = []
+    kolom: dict = {}
+    batas = list(cfg.get("batas") or [50.0, 30.0, 20.0])
+    if pratinjau is None:
+        if baru:
+            st.info("Unggah berkas CSV untuk memilih kolom. Baris pertama harus berisi nama kolom.")
+        galat.append("Berkas data belum tersedia.")
+    else:
+        st.dataframe(pratinjau.head(5), hide_index=True, width="stretch")
+        opsi = list(pratinjau.columns)
+        sfx = zlib.crc32("|".join(opsi).encode())
+
+        def indeks(dasar: list[str], peran: str, kata: list[str], wajib: bool, hindari=()) -> int:
+            if peran in kolom_lama:
+                pos = dasar.index(kolom_lama[peran]) if kolom_lama[peran] in dasar else None
+            else:
+                t = tebak_kolom(dasar, kata, hindari)
+                pos = dasar.index(t) if t else None
+            return (pos or 0) if wajib else (0 if pos is None else pos + 1)
+
+        def pilih(wadah, label: str, peran: str, kata: list[str], wajib: bool = False, hindari=(), dasar=None, tambah="") -> str | None:
+            dasar = opsi if dasar is None else dasar
+            daftar = dasar if wajib else ["(tidak ada)"] + dasar
+            hasil = wadah.selectbox(label, daftar, index=indeks(dasar, peran, kata, wajib, hindari),
+                                    key=f"{prefix}_k_{peran}_{sfx}{tambah}")
+            return None if hasil == "(tidak ada)" else hasil
+
+        st.markdown("**Pemetaan kolom**")
+        c1, c2 = st.columns(2)
+        tanggal = pilih(c1, "Kolom tanggal atau waktu", "tanggal", ["tanggal", "date", "timestamp", "datetime", "waktu"], True)
+        opsi_jam = [c for c in opsi if c != tanggal]
+        jam = pilih(c2, "Kolom jam (kosongkan bila sudah menyatu dengan tanggal)", "jam", ["jam", "time"], False,
+                    dasar=opsi_jam, tambah=f"_{zlib.crc32(str(tanggal).encode())}")
+        c3, c4 = st.columns(2)
+        jarak = pilih(c3, "Kolom jarak (cm)", "jarak", ["jarak", "distance", "dist"], True)
+        status = pilih(c4, "Kolom status (mis. AMAN)", "status", ["status", "kondisi", "level", "kategori"], False,
+                       hindari=("sensor", "valid", "code", "kode"))
+        c5, c6 = st.columns(2)
+        servo = pilih(c5, "Kolom servo (derajat)", "servo", ["servo", "sudut", "angle"])
+        valid = pilih(c6, "Kolom validitas sensor (mis. VALID)", "valid", ["valid", "sensor"])
+        c7, c8, c9 = st.columns(3)
+        led_m = pilih(c7, "Kolom LED merah", "led_m", ["merah", "red"])
+        led_k = pilih(c8, "Kolom LED kuning", "led_k", ["kuning", "yellow"])
+        led_h = pilih(c9, "Kolom LED hijau", "led_h", ["hijau", "green"])
+        kolom = {"tanggal": tanggal, "jam": jam, "jarak": jarak, "status": status, "servo": servo, "valid": valid,
+                 "led_m": led_m, "led_k": led_k, "led_h": led_h}
+        try:
+            uji = bentuk_log(pratinjau, kolom)
+            if len(uji) < len(pratinjau) * 0.5:
+                galat.append("Sebagian besar isi kolom tanggal dan jam tidak terbaca sebagai waktu.")
+            if ke_angka(pratinjau[jarak]).notna().mean() < 0.5:
+                galat.append(f"Sebagian besar isi kolom '{jarak}' tidak terbaca sebagai angka.")
+        except Exception as e:  # noqa: BLE001
+            galat.append(f"Pemetaan kolom bermasalah: {e}")
+
+    st.markdown("**Garis batas pada grafik jarak (cm)**")
+    st.caption("Isi 0 untuk menyembunyikan. Nilai awal sama dengan konstanta di skrip.")
+    b1, b2, b3 = st.columns(3)
+    nilai_batas = [
+        b1.number_input("Batas 1", min_value=0.0, value=float(batas[0]) if len(batas) > 0 else 0.0, step=1.0, key=f"{prefix}_b1"),
+        b2.number_input("Batas 2", min_value=0.0, value=float(batas[1]) if len(batas) > 1 else 0.0, step=1.0, key=f"{prefix}_b2"),
+        b3.number_input("Batas 3", min_value=0.0, value=float(batas[2]) if len(batas) > 2 else 0.0, step=1.0, key=f"{prefix}_b3"),
+    ]
+    if not nama.strip():
+        galat.append("Nama dashboard wajib diisi.")
+    for g in galat:
+        if g != "Berkas data belum tersedia." or not baru:
+            st.warning(g)
+    return dict(nama=nama, ikon=ikon.strip(), deskripsi=deskripsi, warna=warna, sumber="log", upload=upload, kolom={},
+                label=dict(LABEL_BAWAAN), format_nilai="angka", widget=[],
+                log={"kolom": kolom, "batas": [float(b) for b in nilai_batas]}, valid=not galat)
+
+
 def form_dashboard(prefix: str, d: dict | None = None) -> dict:
     """Menampilkan formulir dashboard dan mengembalikan nilai isian serta status valid."""
     baru = d is None
@@ -1122,9 +1809,16 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
     st.markdown("**Sumber data**")
     sumber = d.get("sumber", "csv")
     if baru:
-        pilih = st.radio("Sumber", ["Unggah berkas CSV atau Excel", "Data simulasi (demo)"], horizontal=True,
-                         key=f"{prefix}_sumber", label_visibility="collapsed")
-        sumber = "csv" if pilih.startswith("Unggah") else "simulasi"
+        pilih = st.radio("Sumber", ["Unggah berkas CSV atau Excel", "Data simulasi (demo)", "Live dari ESP32 (MQTT)",
+                          "Log sensor dari VS Code (CSV)"],
+                         horizontal=True, key=f"{prefix}_sumber", label_visibility="collapsed")
+        sumber = ("csv" if pilih.startswith("Unggah") else "live" if pilih.startswith("Live")
+                  else "log" if pilih.startswith("Log") else "simulasi")
+
+    if sumber == "live":
+        return form_live(prefix, d, nama, ikon, deskripsi, warna)
+    if sumber == "log":
+        return form_log(prefix, d, baru, nama, ikon, deskripsi, warna)
 
     upload, kolom = None, dict(d.get("kolom", {}))
     if sumber == "simulasi":
@@ -1327,10 +2021,18 @@ def halaman_admin() -> None:
             with st.container(key=f"kartu_adm_{d['id']}"):
                 c = st.columns([5, 1.1, 0.7, 0.7, 0.9, 1], vertical_alignment="center")
                 status = '<span class="status on">Aktif</span>' if d.get("aktif") else '<span class="status off">Nonaktif</span>'
-                asal = "Data simulasi" if d.get("sumber") == "simulasi" else f"Berkas {d.get('nama_file') or 'unggahan'}"
+                if d.get("sumber") == "simulasi":
+                    asal = "Data simulasi"
+                elif d.get("sumber") == "live":
+                    asal = f"Live MQTT ({(d.get('live') or {}).get('topik', '')})"
+                elif d.get("sumber") == "log":
+                    asal = f"Log sensor ({d.get('nama_file') or 'unggahan'})"
+                else:
+                    asal = f"Berkas {d.get('nama_file') or 'unggahan'}"
+                bagian = "" if d.get("sumber") in ("live", "log") else f", {len(d.get('widget', []))} bagian"
                 c[0].markdown(
                     f'<div class="adm-nama">{esc(d.get("ikon", ""))} {esc(d["nama"])}{status}</div>'
-                    f'<div class="adm-sub">{esc(asal)}, {len(d.get("widget", []))} bagian, tema {esc(d.get("warna", "Teal"))}</div>',
+                    f'<div class="adm-sub">{esc(asal)}{bagian}, tema {esc(d.get("warna", "Teal"))}</div>',
                     unsafe_allow_html=True,
                 )
                 c[1].toggle("Aktif", value=bool(d.get("aktif")), key=f"aktif_{d['id']}", on_change=cb_aktif, args=(d["id"],))
@@ -1426,7 +2128,7 @@ with st.sidebar:
     if admin:
         st.markdown(
             '<div class="sb-label">Mode admin</div><div class="sb-info">Panel admin sedang terbuka. '
-            'Tekan <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>K</kbd> untuk kembali ke dashboard.</div>',
+            'Tekan <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>K</kbd> (atau ketuk logo 5 kali di HP) untuk kembali ke dashboard.</div>',
             unsafe_allow_html=True,
         )
     elif aktif:
@@ -1438,9 +2140,16 @@ with st.sidebar:
         st.radio("Dashboard", ids, key="dash_terpilih", label_visibility="collapsed",
                  format_func=lambda i: f'{peta[i].get("ikon", "")}  {peta[i]["nama"]}'.strip())
         dash = peta[st.session_state["dash_terpilih"]]
-        df, galat = muat_dashboard(dash)
-        if df is not None:
-            filt = filter_sidebar(dash, df)
+        if dash.get("sumber") == "live":
+            filt = filter_live(dash)
+        elif dash.get("sumber") == "log":
+            df, galat = muat_log(dash)
+            if df is not None:
+                filt = filter_log(dash, df)
+        else:
+            df, galat = muat_dashboard(dash)
+            if df is not None:
+                filt = filter_sidebar(dash, df)
 
     st.markdown('<div style="height:18px"></div>', unsafe_allow_html=True)
     st.markdown(
@@ -1461,8 +2170,12 @@ elif not aktif:
         'Hubungi admin untuk menambahkan atau mengaktifkan dashboard.</div>',
         unsafe_allow_html=True,
     )
+elif dash.get("sumber") == "live":
+    render_live(dash, filt, pal)
 elif galat:
     st.error(f"Data untuk dashboard ini tidak bisa dimuat. {galat}")
+elif dash.get("sumber") == "log":
+    render_log(dash, df, filt, pal)
 elif filt is None or not filt["valid"]:
     st.info("Pilih tanggal mulai dan tanggal akhir pada kotak Rentang tanggal di sidebar.")
 else:
