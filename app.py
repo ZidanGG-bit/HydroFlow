@@ -8,7 +8,7 @@ Atur PIN      : .streamlit/secrets.toml  ->  ADMIN_PIN = "pin-rahasiamu"
                 (atau variabel lingkungan ADMIN_PIN). Bawaan: admin123
 Penyimpanan   : folder data_dashboard/ di samping app.py
                 (dashboards.json + berkas unggahan)
-Model AI      : hydro_model.pkl di samping app.py (atau di dalam folder Model_AI/)
+Model AI      : hydro_model.pkl & hydro_forecast.pkl di samping app.py (atau di dalam folder Model_AI/)
 """
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ FOLDER = BASE_DIR / "data_dashboard"
 FILE_KONFIG = FOLDER / "dashboards.json"
 FOLDER_UNGGAH = FOLDER / "unggahan"
 LOKASI_MODEL_AI = (BASE_DIR / "hydro_model.pkl", BASE_DIR / "Model_AI" / "hydro_model.pkl")
+LOKASI_FORECAST_AI = (BASE_DIR / "hydro_forecast.pkl", BASE_DIR / "Model_AI" / "hydro_forecast.pkl")
 
 PIN_BAWAAN = "admin123"
 FILE_AKUN = FOLDER / "akun.json"
@@ -84,7 +85,7 @@ LIVE_BAWAAN = {
     "label2": "Sensor 2",
     "ambang": 50.0,
     "refresh": 2,
-    "offline": 15,
+    "offline": 10,
 }
 RENTANG_LIVE = {"15 menit": 15, "1 jam": 60, "6 jam": 360, "24 jam": 1440}
 KUNCI_LIVE = ("sensor1", "sensor2", "jarak", "servo", "relay", "status")
@@ -94,11 +95,11 @@ esc = html.escape
 
 
 # ---------------------------------------------------------------------------
-# Pemuatan Model AI (hydro_model.pkl)
+# Pemuatan Model AI (hydro_model.pkl & hydro_forecast.pkl)
 # ---------------------------------------------------------------------------
 @st.cache_resource(show_spinner=False)
 def muat_model_ai() -> tuple[dict | None, str | None]:
-    """Memuat file hydro_model.pkl sekali ke memori aplikasi."""
+    """Memuat file hydro_model.pkl (klasifikasi status) sekali ke memori aplikasi."""
     path_ditemukan = next((p for p in LOKASI_MODEL_AI if p.exists()), None)
     if path_ditemukan is None:
         return None, "File hydro_model.pkl tidak ditemukan di folder aplikasi."
@@ -108,6 +109,23 @@ def muat_model_ai() -> tuple[dict | None, str | None]:
         if not isinstance(paket, dict) or "model" not in paket:
             return None, "Format isi hydro_model.pkl tidak sesuai."
         paket["_path"] = str(path_ditemukan.name)
+        return paket, None
+    except Exception as e:  # noqa: BLE001
+        return None, f"{type(e).__name__}: {e}"
+
+
+@st.cache_resource(show_spinner=False)
+def muat_model_forecast() -> tuple[dict | None, str | None]:
+    """Memuat file hydro_forecast.pkl (prediksi grafik ke depan) sekali ke memori aplikasi."""
+    path_f = next((p for p in LOKASI_FORECAST_AI if p.exists()), None)
+    if path_f is None:
+        return None, "File hydro_forecast.pkl tidak ditemukan di folder aplikasi."
+    try:
+        with open(path_f, "rb") as f:
+            paket = pickle.load(f)
+        if not isinstance(paket, dict) or "model" not in paket:
+            return None, "Format isi hydro_forecast.pkl tidak sesuai."
+        paket["_path"] = str(path_f.name)
         return paket, None
     except Exception as e:  # noqa: BLE001
         return None, f"{type(e).__name__}: {e}"
@@ -157,6 +175,37 @@ def prediksi_ai_seri(seri: pd.Series) -> list[str]:
     except Exception:  # noqa: BLE001
         pass
     return hasil
+
+
+def prediksi_grafik_ai(df: pd.DataFrame, kolom_waktu: str = "waktu", kolom_nilai: str = "sensor1") -> pd.DataFrame:
+    """Menghasilkan titik waktu & jarak masa depan berdasarkan window pembacaan terakhir."""
+    paket, _ = muat_model_forecast()
+    if paket is None or df.empty or kolom_nilai not in df.columns:
+        return pd.DataFrame(columns=["waktu", "prediksi"])
+
+    win = int(paket.get("window_size", 5))
+    valid = df[[kolom_waktu, kolom_nilai]].dropna().tail(win)
+    if len(valid) < win:
+        return pd.DataFrame(columns=["waktu", "prediksi"])
+
+    try:
+        v = valid[kolom_nilai].astype(float).tolist()
+        fitur = np.array([v + [v[-1] - v[-2], (v[-1] - v[0]) / len(v)]])
+        delta_pred = paket["model"].predict(fitur)[0]
+
+        selisih_waktu = valid[kolom_waktu].diff().dropna()
+        step = selisih_waktu.median() if not selisih_waktu.empty else pd.Timedelta(seconds=2)
+        if step <= pd.Timedelta(0):
+            step = pd.Timedelta(seconds=2)
+
+        waktu_akhir = valid[kolom_waktu].iloc[-1]
+        nilai_akhir = v[-1]
+
+        waktu_list = [waktu_akhir] + [waktu_akhir + step * (i + 1) for i in range(len(delta_pred))]
+        nilai_list = [nilai_akhir] + [float(np.clip(nilai_akhir + d, 2.0, 400.0)) for d in delta_pred]
+        return pd.DataFrame({"waktu": waktu_list, "prediksi": nilai_list})
+    except Exception:  # noqa: BLE001
+        return pd.DataFrame(columns=["waktu", "prediksi"])
 
 
 # ---------------------------------------------------------------------------
@@ -1245,7 +1294,7 @@ class HubMqtt:
         if nama == "status":
             if t in ("ON", "AMAN", "HATI-HATI", "BAHAYA", "HIDUP", "1", "TRUE"):
                 return 1.0
-            if t in ("OFF", "MATI", "0", "FALSE", "DI LUAR JANGKAUAN"):
+            if t in ("OFF", "MATI", "0", "FALSE", "DI LUAR JANGKAUAN", "OFFLINE", "DISCONNECTED"):
                 return 0.0
             return np.nan
         return 1.0 if t in ("ON", "HIDUP", "1", "TRUE") else (0.0 if t in ("OFF", "MATI", "0", "FALSE") else np.nan)
@@ -1268,8 +1317,14 @@ class HubMqtt:
             kead[target_kunci] = nilai
             if nama == "status" and payload_str:
                 self._status_teks[dasar] = payload_str.upper()
+            elif not pesan.retain and self._status_teks.get(dasar) in ("OFFLINE", "DISCONNECTED"):
+                self._status_teks[dasar] = "-"
+
             if pesan.retain:  # pesan lama yang disimpan broker, bukan tanda perangkat sedang hidup
                 return
+            if nama == "status" and payload_str.upper() in ("OFFLINE", "DISCONNECTED"):
+                return
+
             self._pesan_terakhir[dasar] = sekarang
             baris = self._baris[dasar]
             if target_kunci == "sensor1" or not baris:
@@ -1361,7 +1416,9 @@ def kartu_live(label: str, nilai: str, ket: str, seri: pd.Series, utama: bool, p
     )
 
 
-def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict, ada_s2: bool = True) -> go.Figure:
+def g_live_jarak(
+    df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict, ada_s2: bool = True, online: bool = True
+) -> go.Figure:
     fig = go.Figure()
     fig.add_scatter(
         x=df["waktu"],
@@ -1382,6 +1439,32 @@ def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict, a
             line=dict(color="#8FB5AE", width=2.5),
             hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
         )
+
+    # Tampilkan proyeksi garis AI ke depan hanya ketika ESP32 aktif mengirim data
+    if online:
+        df_pred = prediksi_grafik_ai(df, kolom_waktu="waktu", kolom_nilai="sensor1")
+        if not df_pred.empty:
+            fig.add_scatter(
+                x=df_pred["waktu"],
+                y=df_pred["prediksi"],
+                name="Prediksi Grafik AI",
+                mode="lines+markers",
+                line=dict(color="#FBBF24", width=2.5, dash="dot"),
+                marker=dict(size=5, color="#FBBF24"),
+                hovertemplate="%{y:.1f} cm<extra>Prediksi AI</extra>",
+            )
+    elif not df.empty:
+        waktu_putus = df["waktu"].iloc[-1]
+        fig.add_shape(
+            type="line",
+            x0=waktu_putus,
+            x1=waktu_putus,
+            y0=0,
+            y1=1,
+            yref="paper",
+            line=dict(color="#F87171", width=1.6, dash="dot"),
+        )
+
     fig.add_hline(
         y=ambang,
         line=dict(color="#7F918D", width=1.5, dash="dash"),
@@ -1447,7 +1530,15 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
     l1, l2, ambang = cfg["label1"], cfg["label2"], float(cfg["ambang"])
     dasar = str(cfg["topik"]).strip().strip("/")
     paket_ai, _ = muat_model_ai()
-    pil_ai = '<span class="pil aksen">Model AI Aktif</span>' if paket_ai is not None else ""
+    paket_forecast, _ = muat_model_forecast()
+
+    pil_ai = ""
+    if paket_ai is not None and paket_forecast is not None:
+        pil_ai = '<span class="pil aksen">AI Klasifikasi &amp; Prediksi Grafik Aktif</span>'
+    elif paket_ai is not None:
+        pil_ai = '<span class="pil aksen">Model AI Aktif</span>'
+    elif paket_forecast is not None:
+        pil_ai = '<span class="pil aksen">Prediksi Grafik AI Aktif</span>'
 
     def kepala(pil: str) -> None:
         st.markdown(
@@ -1493,11 +1584,13 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             return
 
         umur = (pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None) - terakhir).total_seconds()
-        online = umur <= float(cfg["offline"])
+        status_teks = info.get("status_teks") or "-"
+        online = (umur <= float(cfg["offline"])) and (status_teks not in ("OFFLINE", "DISCONNECTED"))
+
         perangkat = (
             f'<span class="pil on">ESP32 online, {umur_teks(umur)}</span>'
             if online
-            else f'<span class="pil off">ESP32 offline, data terakhir {umur_teks(umur)}</span>'
+            else f'<span class="pil off">ESP32 terputus ({umur_teks(umur)})</span>'
         )
         kepala(
             broker
@@ -1511,7 +1604,6 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             return
 
         kead = info["keadaan"]
-        status_teks = info.get("status_teks") or "-"
         ada_s2 = df["sensor2"].notna().any()
         ada_relay = df["relay"].notna().any()
 
@@ -1525,26 +1617,64 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 else ("di bawah ambang" if x < ambang else "di atas ambang")
             )
 
-        s1, s2 = kead.get("sensor1", np.nan), kead.get("sensor2", np.nan)
-        sistem = status_teks if status_teks != "-" else teks_bool(kead.get("status", np.nan), "ON", "OFF")
-        sudut = kead.get("servo", np.nan)
-
-        kpi = [(l1, cm(s1), ambang_txt(s1), df["sensor1"].tail(60))]
-        if ada_s2:
-            kpi.append((l2, cm(s2), ambang_txt(s2), df["sensor2"].tail(60)))
+        # Jika ESP32 terputus (offline), langsung reset seluruh kartu indikator & prediksi menjadi "-"
+        if not online:
+            kosong_seri = pd.Series(dtype=float)
+            kpi = [(l1, "-", "ESP32 terputus", kosong_seri)]
+            if ada_s2:
+                kpi.append((l2, "-", "ESP32 terputus", kosong_seri))
+            else:
+                kpi.append(("Status ESP32", "-", "ESP32 terputus", kosong_seri))
+            if ada_relay:
+                kpi.append(("Relay dan LED", "-", "ESP32 terputus", kosong_seri))
+            kpi.append(("Servo", "-", "ESP32 terputus", kosong_seri))
+            if paket_ai is not None:
+                kpi.append(("Prediksi AI", "-", "Menunggu koneksi ESP32", kosong_seri))
+            if paket_forecast is not None:
+                kpi.append(("Prediksi Grafik (+10 titik)", "-", "Menunggu koneksi ESP32", kosong_seri))
         else:
-            kpi.append(("Status ESP32", sistem, "dari topik status", df["status"].tail(60)))
-        if ada_relay:
-            kpi.append(
-                ("Relay dan LED", teks_bool(kead.get("relay", np.nan), "HIDUP", "MATI"), f"Sistem {sistem}", df["relay"].tail(60))
-            )
-        kpi.append(("Servo", "-" if pd.isna(sudut) else f"{sudut:.0f}°", f"Status {sistem}", df["servo"].tail(60)))
+            s1, s2 = kead.get("sensor1", np.nan), kead.get("sensor2", np.nan)
+            sistem = status_teks if status_teks != "-" else teks_bool(kead.get("status", np.nan), "ON", "OFF")
+            sudut = kead.get("servo", np.nan)
 
-        if paket_ai is not None:
-            jarak_ai = s1 if pd.notna(s1) else s2
-            status_ai, yakin_ai = prediksi_ai(jarak_ai)
-            ket_ai = f"Keyakinan {yakin_ai:.0f}%" if yakin_ai is not None else "Menunggu bacaan sensor"
-            kpi.append(("Prediksi AI", status_ai, ket_ai, pd.Series(dtype=float)))
+            kpi = [(l1, cm(s1), ambang_txt(s1), df["sensor1"].tail(60))]
+            if ada_s2:
+                kpi.append((l2, cm(s2), ambang_txt(s2), df["sensor2"].tail(60)))
+            else:
+                kpi.append(("Status ESP32", sistem, "dari topik status", df["status"].tail(60)))
+            if ada_relay:
+                kpi.append(
+                    (
+                        "Relay dan LED",
+                        teks_bool(kead.get("relay", np.nan), "HIDUP", "MATI"),
+                        f"Sistem {sistem}",
+                        df["relay"].tail(60),
+                    )
+                )
+            kpi.append(("Servo", "-" if pd.isna(sudut) else f"{sudut:.0f}°", f"Status {sistem}", df["servo"].tail(60)))
+
+            if paket_ai is not None:
+                jarak_ai = s1 if pd.notna(s1) else s2
+                status_ai, yakin_ai = prediksi_ai(jarak_ai)
+                ket_ai = f"Keyakinan {yakin_ai:.0f}%" if yakin_ai is not None else "Menunggu bacaan sensor"
+                kpi.append(("Prediksi AI", status_ai, ket_ai, pd.Series(dtype=float)))
+
+            if paket_forecast is not None:
+                df_forecast = prediksi_grafik_ai(df, kolom_waktu="waktu", kolom_nilai="sensor1")
+                if not df_forecast.empty:
+                    jarak_masa_depan = float(df_forecast["prediksi"].iloc[-1])
+                    selisih_tren = jarak_masa_depan - float(df_forecast["prediksi"].iloc[0])
+                    arah = "air naik" if selisih_tren < -0.5 else ("air surut" if selisih_tren > 0.5 else "stabil")
+                    kpi.append(
+                        (
+                            "Prediksi Grafik (+10 titik)",
+                            f"{jarak_masa_depan:.1f} cm",
+                            f"Tren {arah} ({selisih_tren:+.1f} cm)",
+                            df_forecast["prediksi"],
+                        )
+                    )
+                else:
+                    kpi.append(("Prediksi Grafik (+10 titik)", "-", "Mengumpulkan pola data", pd.Series(dtype=float)))
 
         for kolom, (label, nilai, ket, seri), n in zip(st.columns(len(kpi)), kpi, range(len(kpi))):
             kolom.markdown(kartu_live(label, nilai, ket, seri, n == 0, pal), unsafe_allow_html=True)
@@ -1553,12 +1683,17 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
         grafik = ringkas_live(df, menit)
         a, b = st.columns([2, 1])
         with a:
+            sub_jarak = (
+                "Dalam sentimeter, garis kuning titik-titik adalah prediksi AI ke depan"
+                if (online and paket_forecast is not None)
+                else "Dalam sentimeter, garis putus-putus adalah ambang"
+            )
             kartu_grafik(
                 did,
                 "live_jarak",
                 "Jarak sensor",
-                "Dalam sentimeter, garis putus-putus adalah ambang",
-                g_live_jarak(grafik, l1, l2, ambang, pal, ada_s2=ada_s2),
+                sub_jarak,
+                g_live_jarak(grafik, l1, l2, ambang, pal, ada_s2=ada_s2, online=online),
             )
         with b:
             kartu_grafik(
@@ -1711,17 +1846,28 @@ def kepala_html(d: dict, pil: str) -> str:
 
 
 def g_log_jarak(df: pd.DataFrame, batas: list[float], pal: dict) -> go.Figure:
-    df = kurangi(df)
+    df_plot = kurangi(df)
     fig = go.Figure()
     fig.add_scatter(
-        x=df["waktu"],
-        y=df["jarak"],
+        x=df_plot["waktu"],
+        y=df_plot["jarak"],
         name="Jarak",
         mode="lines",
         connectgaps=False,
         line=dict(color=pal["terang"], width=2.2),
         hovertemplate="%{y:.1f} cm<extra>Jarak</extra>",
     )
+    df_pred = prediksi_grafik_ai(df, kolom_waktu="waktu", kolom_nilai="jarak")
+    if not df_pred.empty:
+        fig.add_scatter(
+            x=df_pred["waktu"],
+            y=df_pred["prediksi"],
+            name="Prediksi Grafik AI",
+            mode="lines+markers",
+            line=dict(color="#FBBF24", width=2.2, dash="dot"),
+            marker=dict(size=4, color="#FBBF24"),
+            hovertemplate="%{y:.1f} cm<extra>Prediksi AI</extra>",
+        )
     for b in batas:
         fig.add_hline(
             y=b,
@@ -1777,13 +1923,14 @@ def render_log(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
     did = d["id"]
     batas = [float(b) for b in (d.get("log") or {}).get("batas", []) if b and float(b) > 0]
     paket_ai, _ = muat_model_ai()
+    paket_forecast, _ = muat_model_forecast()
     now = df
     if f["menit"]:
         now = now[now["waktu"] >= df["waktu"].max() - pd.Timedelta(minutes=f["menit"])]
     if f["status"] is not None:
         now = now[now["status"].isin(f["status"]) | now["status"].isna()]
 
-    pil_ai = '<span class="pil aksen">Model AI Aktif</span>' if paket_ai is not None else ""
+    pil_ai = '<span class="pil aksen">Model AI Aktif</span>' if (paket_ai or paket_forecast) else ""
     pil = (
         f'<span class="pil">Berkas {esc(d.get("nama_file") or "log")}</span>'
         f'<span class="pil">{len(now)} data</span>' + pil_ai
@@ -2079,13 +2226,13 @@ def form_live(prefix: str, d: dict, nama: str, ikon: str, deskripsi: str, warna:
         "Segarkan setiap (detik)", min_value=1, max_value=60, value=int(cfg["refresh"]), step=1, key=f"{prefix}_refresh"
     )
     offline = r3.number_input(
-        "Offline setelah (detik)",
-        min_value=5,
+        "Terputus setelah (detik)",
+        min_value=3,
         max_value=3600,
         value=int(cfg["offline"]),
-        step=5,
+        step=1,
         key=f"{prefix}_offline",
-        help="ESP32 dianggap mati bila tidak ada kiriman selama ini.",
+        help="Jika ESP32 tidak mengirim data selama ini, semua indikator langsung direset menjadi '-'.",
     )
     galat: list[str] = []
     if not nama.strip():
@@ -2263,7 +2410,7 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
         "ikon": "🌊",
         "deskripsi": "",
         "warna": "Teal",
-        "sumber": "csv",
+        "sumber": "live",
         "kolom": {},
         "label": dict(LABEL_BAWAAN),
         "format_nilai": "rupiah",
@@ -2286,7 +2433,7 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
     )
 
     st.markdown("**Sumber data**")
-    sumber = d.get("sumber", "csv")
+    sumber = d.get("sumber", "live")
     if baru:
         pilih = st.radio(
             "Sumber",
@@ -2623,9 +2770,18 @@ def halaman_admin() -> None:
             if paket_ai is not None:
                 akurasi = paket_ai.get("accuracy")
                 ket_acc = f" (akurasi training {akurasi * 100:.1f}%)" if isinstance(akurasi, (int, float)) else ""
-                st.success(f"Model AI aktif dari berkas {paket_ai.get('_path', 'hydro_model.pkl')}{ket_acc}.")
+                st.success(f"Model Klasifikasi aktif: {paket_ai.get('_path', 'hydro_model.pkl')}{ket_acc}.")
             else:
-                st.warning(f"Model AI belum aktif: {galat_ai}")
+                st.warning(f"Model Klasifikasi belum aktif: {galat_ai}")
+
+            paket_fc, galat_fc = muat_model_forecast()
+            if paket_fc is not None:
+                mae = paket_fc.get("mae_cm")
+                ket_mae = f" (MAE ±{mae:.2f} cm)" if isinstance(mae, (int, float)) else ""
+                st.success(f"Model Prediksi Grafik aktif: {paket_fc.get('_path', 'hydro_forecast.pkl')}{ket_mae}.")
+            else:
+                st.info(f"Model Prediksi Grafik belum aktif: {galat_fc}")
+
             st.caption(f"Konfigurasi tersimpan di {FILE_KONFIG.name} dalam folder {FOLDER.name}/ di samping app.py.")
 
     with t4:
