@@ -1,5 +1,5 @@
 """
-Dashboard Penjualan dengan panel admin tersembunyi.
+Dashboard Penjualan & Monitoring HydroFlow dengan panel admin tersembunyi dan integrasi Model AI (.pkl).
 
 Jalankan      : streamlit run app.py
 Login         : semua pengunjung wajib masuk dengan akun Google (lihat .streamlit/secrets.toml.example)
@@ -8,6 +8,7 @@ Atur PIN      : .streamlit/secrets.toml  ->  ADMIN_PIN = "pin-rahasiamu"
                 (atau variabel lingkungan ADMIN_PIN). Bawaan: admin123
 Penyimpanan   : folder data_dashboard/ di samping app.py
                 (dashboards.json + berkas unggahan)
+Model AI      : hydro_model.pkl di samping app.py (atau di dalam folder Model_AI/)
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import hmac
 import html
 import json
 import os
+import pickle
 import threading
 import uuid
 import warnings
@@ -32,9 +34,12 @@ import streamlit.components.v1 as components
 # ---------------------------------------------------------------------------
 # Konstanta
 # ---------------------------------------------------------------------------
-FOLDER = Path(__file__).parent / "data_dashboard"
+BASE_DIR = Path(__file__).parent
+FOLDER = BASE_DIR / "data_dashboard"
 FILE_KONFIG = FOLDER / "dashboards.json"
 FOLDER_UNGGAH = FOLDER / "unggahan"
+LOKASI_MODEL_AI = (BASE_DIR / "hydro_model.pkl", BASE_DIR / "Model_AI" / "hydro_model.pkl")
+
 PIN_BAWAAN = "admin123"
 FILE_AKUN = FOLDER / "akun.json"
 MAKS_GAGAL = 3
@@ -76,8 +81,75 @@ LABEL_BAWAAN = {
 LIVE_BAWAAN = {"topik": "", "label1": "Sensor 1", "label2": "Sensor 2", "ambang": 50.0, "refresh": 2, "offline": 15}
 RENTANG_LIVE = {"15 menit": 15, "1 jam": 60, "6 jam": 360, "24 jam": 1440}
 KUNCI_LIVE = ("sensor1", "sensor2", "servo", "relay", "status")
+LABEL_AI_BAWAAN = {0: "AMAN", 1: "HATI-HATI", 2: "BAHAYA", 3: "DI LUAR JANGKAUAN"}
 
 esc = html.escape
+
+
+# ---------------------------------------------------------------------------
+# Pemuatan Model AI (hydro_model.pkl)
+# ---------------------------------------------------------------------------
+@st.cache_resource(show_spinner=False)
+def muat_model_ai() -> tuple[dict | None, str | None]:
+    """Memuat file hydro_model.pkl sekali ke memori aplikasi."""
+    path_ditemukan = next((p for p in LOKASI_MODEL_AI if p.exists()), None)
+    if path_ditemukan is None:
+        return None, "File hydro_model.pkl tidak ditemukan di folder aplikasi."
+    try:
+        with open(path_ditemukan, "rb") as f:
+            paket = pickle.load(f)
+        if not isinstance(paket, dict) or "model" not in paket:
+            return None, "Format isi hydro_model.pkl tidak sesuai."
+        paket["_path"] = str(path_ditemukan.name)
+        return paket, None
+    except Exception as e:  # noqa: BLE001
+        return None, f"{type(e).__name__}: {e}"
+
+
+def prediksi_ai(jarak_cm) -> tuple[str, float | None]:
+    """Memprediksi status ketinggian air dan persentase keyakinan untuk satu nilai jarak."""
+    if jarak_cm is None or pd.isna(jarak_cm):
+        return "-", None
+    paket, _ = muat_model_ai()
+    if paket is None:
+        return "-", None
+    try:
+        model = paket["model"]
+        label_map = paket.get("label_map") or LABEL_AI_BAWAAN
+        fitur = (paket.get("features") or ["jarak_cm"])[0]
+        df_in = pd.DataFrame({fitur: [float(jarak_cm)]})
+        kode = int(model.predict(df_in)[0])
+        status = str(label_map.get(kode, label_map.get(str(kode), "TIDAK DIKETAHUI")))
+        yakin = None
+        if hasattr(model, "predict_proba"):
+            proba = model.predict_proba(df_in)[0]
+            yakin = float(np.max(proba)) * 100.0
+        return status, yakin
+    except Exception:  # noqa: BLE001
+        return "-", None
+
+
+def prediksi_ai_seri(seri: pd.Series) -> list[str]:
+    """Memprediksi status ketinggian air secara massal untuk kolom tabel."""
+    paket, _ = muat_model_ai()
+    if paket is None or seri.empty:
+        return ["-"] * len(seri)
+    hasil = ["-"] * len(seri)
+    valid_mask = seri.notna()
+    if not valid_mask.any():
+        return hasil
+    try:
+        model = paket["model"]
+        label_map = paket.get("label_map") or LABEL_AI_BAWAAN
+        fitur = (paket.get("features") or ["jarak_cm"])[0]
+        df_in = pd.DataFrame({fitur: seri[valid_mask].astype(float).values})
+        kode_arr = model.predict(df_in)
+        for pos, kode in zip(np.where(valid_mask)[0], kode_arr):
+            k = int(kode)
+            hasil[pos] = str(label_map.get(k, label_map.get(str(k), "TIDAK DIKETAHUI")))
+    except Exception:  # noqa: BLE001
+        pass
+    return hasil
 
 
 # ---------------------------------------------------------------------------
@@ -164,8 +236,10 @@ def ubah_akun(email: str, fungsi) -> dict:
     """Membaca, mengubah, dan menyimpan satu catatan akun secara aman terhadap akses bersamaan."""
     with _kunci_akun():
         data = baca_akun()
-        rec = data.setdefault(email, {"nama": "", "gagal": 0, "diblokir": False, "alasan": "",
-                                      "waktu_blokir": "", "terakhir_masuk": ""})
+        rec = data.setdefault(
+            email,
+            {"nama": "", "gagal": 0, "diblokir": False, "alasan": "", "waktu_blokir": "", "terakhir_masuk": ""},
+        )
         fungsi(rec)
         FOLDER.mkdir(parents=True, exist_ok=True)
         sementara = FILE_AKUN.with_suffix(".tmp")
@@ -178,6 +252,7 @@ def catat_masuk(email: str, nama: str) -> dict:
     def f(r: dict) -> None:
         r["nama"] = nama or r.get("nama", "")
         r["terakhir_masuk"] = _sekarang()
+
     return ubah_akun(email, f)
 
 
@@ -188,6 +263,7 @@ def catat_pin_salah(email: str) -> dict:
             r["diblokir"] = True
             r["alasan"] = f"Salah memasukkan PIN admin {MAKS_GAGAL} kali"
             r["waktu_blokir"] = _sekarang()
+
     return ubah_akun(email, f)
 
 
@@ -202,6 +278,7 @@ def atur_blokir(email: str, blokir: bool) -> dict:
             r["alasan"], r["waktu_blokir"] = "Diblokir oleh admin", _sekarang()
         else:
             r["gagal"], r["alasan"], r["waktu_blokir"] = 0, "", ""
+
     return ubah_akun(email, f)
 
 
@@ -229,7 +306,9 @@ def boleh_admin(email: str) -> bool:
 def auth_siap() -> bool:
     try:
         a = st.secrets.get("auth")
-        return bool(a) and all(k in a for k in ("redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url"))
+        return bool(a) and all(
+            k in a for k in ("redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url")
+        )
     except Exception:  # noqa: BLE001
         return False
 
@@ -278,18 +357,25 @@ def gerbang() -> tuple[str, str]:
             "Contohnya ada di berkas <code>secrets.toml.example</code>.",
         )
     if not getattr(st.user, "is_logged_in", False):
-        halaman_gerbang("Masuk untuk melihat dashboard",
-                        "Gunakan akun Google-mu. Halaman ini hanya bisa dibuka setelah berhasil masuk.",
-                        "Masuk dengan Google", st.login)
+        halaman_gerbang(
+            "Masuk untuk melihat dashboard",
+            "Gunakan akun Google-mu. Halaman ini hanya bisa dibuka setelah berhasil masuk.",
+            "Masuk dengan Google",
+            st.login,
+        )
 
     email = str(info_user("email") or "").strip().lower()
     nama = str(info_user("name") or email)
     if not email or info_user("email_verified") is False:
-        halaman_gerbang("Email belum terverifikasi", "Akun Google ini tidak memiliki email yang terverifikasi.", "Keluar", keluar)
+        halaman_gerbang(
+            "Email belum terverifikasi", "Akun Google ini tidak memiliki email yang terverifikasi.", "Keluar", keluar
+        )
 
     boleh_email, boleh_domain = daftar_rahasia("ALLOWED_EMAILS"), daftar_rahasia("ALLOWED_DOMAINS")
     if (boleh_email or boleh_domain) and not (email in boleh_email or email.split("@")[-1] in boleh_domain):
-        halaman_gerbang("Akun tidak diizinkan", f"<b>{esc(email)}</b> tidak memiliki akses ke dashboard ini.", "Keluar", keluar)
+        halaman_gerbang(
+            "Akun tidak diizinkan", f"<b>{esc(email)}</b> tidak memiliki akses ke dashboard ini.", "Keluar", keluar
+        )
 
     if st.session_state.get("akun_dicatat") != email:
         catat_masuk(email, nama)
@@ -301,7 +387,8 @@ def gerbang() -> tuple[str, str]:
             "Akun diblokir",
             f"Akun <b>{esc(email)}</b> diblokir. Alasan: {esc(rec.get('alasan') or '-')}. "
             "Hubungi pemilik aplikasi untuk membuka blokir.",
-            "Keluar", keluar,
+            "Keluar",
+            keluar,
         )
     return email, nama
 
@@ -354,7 +441,7 @@ kbd { background:#1F2E2C; border:1px solid var(--garis2); border-bottom-width:2p
 .kpi { position:relative; overflow:hidden; background:var(--panel); border:1px solid var(--garis); border-radius:14px;
        padding:16px 18px 15px; height:100%; }
 .kpi .label { font-size:13px; font-weight:600; color:var(--muted); }
-.kpi .nilai { font-size:28px; font-weight:800; letter-spacing:-.8px; margin-top:6px; color:var(--tinta); }
+.kpi .nilai { font-size:26px; font-weight:800; letter-spacing:-.8px; margin-top:6px; color:var(--tinta); }
 .kpi .baris { display:flex; align-items:center; gap:8px; margin-top:10px; }
 .kpi .ket { font-size:12px; color:#7F918D; }
 .kpi .spark { position:absolute; right:14px; top:16px; width:88px; height:34px; }
@@ -486,8 +573,13 @@ HOTKEY_JS = """
 
 def suntik_css(pal: dict) -> None:
     css = CSS.replace("__TERANG_RGB__", "@@RGB@@")
-    for kunci, token in (("utama", "__UTAMA__"), ("tua", "__TUA__"), ("lembut", "__LEMBUT__"),
-                         ("sangat", "__SANGAT__"), ("terang", "__TERANG__")):
+    for kunci, token in (
+        ("utama", "__UTAMA__"),
+        ("tua", "__TUA__"),
+        ("lembut", "__LEMBUT__"),
+        ("sangat", "__SANGAT__"),
+        ("terang", "__TERANG__"),
+    ):
         css = css.replace(token, pal[kunci])
     h = pal["terang"].lstrip("#")
     css = css.replace("@@RGB@@", ",".join(str(int(h[i : i + 2], 16)) for i in (0, 2, 4)))
@@ -516,9 +608,7 @@ def data_simulasi() -> pd.DataFrame:
                 baru = int(rng.binomial(order, 0.28))
                 baris.append((t, w, k, order, order * nilai_order, baru))
 
-    return pd.DataFrame(
-        baris, columns=["tanggal", "wilayah", "kategori", "order", "pendapatan", "pelanggan_baru"]
-    )
+    return pd.DataFrame(baris, columns=["tanggal", "wilayah", "kategori", "order", "pendapatan", "pelanggan_baru"])
 
 
 @st.cache_data(show_spinner="Membaca data...")
@@ -719,15 +809,28 @@ def kartu_grafik(did: str, kunci: str, judul: str, sub: str, fig: go.Figure) -> 
 def g_tren(h: pd.Series, hl: pd.Series, ada_lalu: bool, pal: dict, satuan: str) -> go.Figure:
     rata7 = h.rolling(7, min_periods=1).mean()
     fig = go.Figure()
-    fig.add_bar(x=h.index, y=h.values, name="Harian", marker_color=rgba(pal["terang"], 0.28),
-                hovertemplate=f"%{{y:,.1f}} {satuan}<extra>Harian</extra>")
-    fig.add_scatter(x=h.index, y=rata7.values, name="Rata-rata 7 hari",
-                    line=dict(color=pal["terang"], width=3),
-                    hovertemplate=f"%{{y:,.1f}} {satuan}<extra>Rata-rata 7 hari</extra>")
+    fig.add_bar(
+        x=h.index,
+        y=h.values,
+        name="Harian",
+        marker_color=rgba(pal["terang"], 0.28),
+        hovertemplate=f"%{{y:,.1f}} {satuan}<extra>Harian</extra>",
+    )
+    fig.add_scatter(
+        x=h.index,
+        y=rata7.values,
+        name="Rata-rata 7 hari",
+        line=dict(color=pal["terang"], width=3),
+        hovertemplate=f"%{{y:,.1f}} {satuan}<extra>Rata-rata 7 hari</extra>",
+    )
     if ada_lalu:
-        fig.add_scatter(x=h.index, y=hl.values, name="Periode sebelumnya",
-                        line=dict(color="#7F918D", width=1.8, dash="dot"),
-                        hovertemplate=f"%{{y:,.1f}} {satuan}<extra>Periode sebelumnya</extra>")
+        fig.add_scatter(
+            x=h.index,
+            y=hl.values,
+            name="Periode sebelumnya",
+            line=dict(color="#7F918D", width=1.8, dash="dot"),
+            hovertemplate=f"%{{y:,.1f}} {satuan}<extra>Periode sebelumnya</extra>",
+        )
     langkah = max(1, len(h) // 8)
     tv = list(h.index[::langkah])
     fig.update_xaxes(tickvals=tv, ticktext=[f"{t.day} {BULAN[t.month - 1]}" for t in tv], hoverformat="%d/%m/%Y")
@@ -740,8 +843,13 @@ def g_peringkat(seri: pd.Series, warna: str, jenis: str) -> go.Figure:
     warna_bar = [rgba(warna, 0.5)] * (len(seri) - 1) + [warna]
     fig = go.Figure(
         go.Bar(
-            x=seri.values, y=seri.index, orientation="h", marker_color=warna_bar,
-            text=[fmt(v, jenis) for v in seri.values], textposition="outside", cliponaxis=False,
+            x=seri.values,
+            y=seri.index,
+            orientation="h",
+            marker_color=warna_bar,
+            text=[fmt(v, jenis) for v in seri.values],
+            textposition="outside",
+            cliponaxis=False,
             hovertemplate="%{y}: %{text}<extra></extra>",
         )
     )
@@ -758,9 +866,15 @@ def g_heatmap(now: pd.DataFrame, skala: float, satuan: str, pal: dict) -> go.Fig
     pola = ",.0f" if mat.values.max() >= 100 else ",.1f"
     fig = go.Figure(
         go.Heatmap(
-            z=mat.values, x=list(mat.columns), y=list(mat.index),
-            colorscale=[[0, "#1A2B29"], [1, pal["utama"]]], showscale=False,
-            xgap=3, ygap=3, texttemplate=f"%{{z:{pola}}}", textfont=dict(color="#E6EEEC", size=12),
+            z=mat.values,
+            x=list(mat.columns),
+            y=list(mat.index),
+            colorscale=[[0, "#1A2B29"], [1, pal["utama"]]],
+            showscale=False,
+            xgap=3,
+            ygap=3,
+            texttemplate=f"%{{z:{pola}}}",
+            textfont=dict(color="#E6EEEC", size=12),
             hovertemplate=f"%{{y}} dan %{{x}}<br>%{{z:,.1f}} {satuan}<extra></extra>",
         )
     )
@@ -775,8 +889,12 @@ def g_pola_hari(h: pd.Series, pal: dict, jenis: str) -> go.Figure:
     warna = [pal["terang"] if i == puncak else rgba(pal["terang"], 0.3) for i in range(7)]
     fig = go.Figure(
         go.Bar(
-            x=HARI, y=rata.values, marker_color=warna,
-            text=[fmt(v, jenis) for v in rata.values], textposition="outside", cliponaxis=False,
+            x=HARI,
+            y=rata.values,
+            marker_color=warna,
+            text=[fmt(v, jenis) for v in rata.values],
+            textposition="outside",
+            cliponaxis=False,
             hovertemplate="%{x}: %{text}<extra></extra>",
         )
     )
@@ -825,9 +943,12 @@ def filter_sidebar(d: dict, df: pd.DataFrame) -> dict:
     if preset == "Kustom":
         awal0 = max(data_min, data_maks - pd.Timedelta(days=29))
         r = st.date_input(
-            "Rentang tanggal", value=(awal0.date(), data_maks.date()),
-            min_value=data_min.date(), max_value=data_maks.date(),
-            key=f"rentang_{did}_{versi}", format="DD/MM/YYYY",
+            "Rentang tanggal",
+            value=(awal0.date(), data_maks.date()),
+            min_value=data_min.date(),
+            max_value=data_maks.date(),
+            key=f"rentang_{did}_{versi}",
+            format="DD/MM/YYYY",
         )
         if isinstance(r, (tuple, list)) and len(r) == 2:
             awal, akhir = pd.Timestamp(r[0]), pd.Timestamp(r[1])
@@ -900,8 +1021,14 @@ def render_dashboard(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
         kpi.append((lbl["jumlah"], angka(j_now), perubahan(j_now, j_prev), h_j))
         a_now = n_now / j_now if j_now else 0
         a_prev = n_prev / j_prev if j_prev else 0
-        kpi.append((f"Rata-rata {lbl['nilai'].lower()} per {lbl['satuan']}", fmt(a_now, jenis),
-                    perubahan(a_now, a_prev), (h_nilai / h_j.replace(0, np.nan)).fillna(0)))
+        kpi.append(
+            (
+                f"Rata-rata {lbl['nilai'].lower()} per {lbl['satuan']}",
+                fmt(a_now, jenis),
+                perubahan(a_now, a_prev),
+                (h_nilai / h_j.replace(0, np.nan)).fillna(0),
+            )
+        )
     if "tambahan" in now.columns:
         t_now, t_prev = now["tambahan"].sum(), prev["tambahan"].sum()
         kpi.append((lbl["tambahan"], angka(t_now), perubahan(t_now, t_prev), harian(now, "tambahan", hari)))
@@ -916,12 +1043,21 @@ def render_dashboard(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
         butir = [
             butir_sorot("Hari terbaik", tgl_pendek(terbaik), fmt(h_nilai.max(), jenis)),
             butir_sorot("Rata-rata per hari", fmt(h_nilai.mean(), jenis), f"selama {jumlah_hari} hari"),
-            butir_sorot(f"{lbl['dim1']} teratas", str(top1.index[0]), f"{top1.iloc[0] / top1.sum() * 100:.0f}% dari total".replace(".", ",")),
+            butir_sorot(
+                f"{lbl['dim1']} teratas",
+                str(top1.index[0]),
+                f"{top1.iloc[0] / top1.sum() * 100:.0f}% dari total".replace(".", ","),
+            ),
         ]
         if ada_dim2:
             top2 = now.groupby("dim2")["nilai"].sum().sort_values(ascending=False)
-            butir.append(butir_sorot(f"{lbl['dim2']} teratas", str(top2.index[0]),
-                                     f"{top2.iloc[0] / top2.sum() * 100:.0f}% dari total".replace(".", ",")))
+            butir.append(
+                butir_sorot(
+                    f"{lbl['dim2']} teratas",
+                    str(top2.index[0]),
+                    f"{top2.iloc[0] / top2.sum() * 100:.0f}% dari total".replace(".", ","),
+                )
+            )
         st.markdown(f'<div class="strip">{"".join(butir)}</div>', unsafe_allow_html=True)
 
     st.write("")
@@ -932,19 +1068,34 @@ def render_dashboard(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
     def bangun(k: str):
         if k == "tren":
             sub = satuan_txt + (", garis putus-putus adalah periode sebelumnya" if ada_lalu else "")
-            return (f"Tren {lbl['nilai'].lower()} harian", sub,
-                    g_tren(h_nilai / skala, harian(prev, "nilai", hari_lalu).set_axis(hari) / skala, ada_lalu, pal, satuan))
+            return (
+                f"Tren {lbl['nilai'].lower()} harian",
+                sub,
+                g_tren(h_nilai / skala, harian(prev, "nilai", hari_lalu).set_axis(hari) / skala, ada_lalu, pal, satuan),
+            )
         if k == "dim2":
-            return (f"{lbl['nilai']} per {lbl['dim2'].lower()}", "Total pada periode terpilih",
-                    g_peringkat(now.groupby("dim2")["nilai"].sum(), pal["terang"], jenis))
+            return (
+                f"{lbl['nilai']} per {lbl['dim2'].lower()}",
+                "Total pada periode terpilih",
+                g_peringkat(now.groupby("dim2")["nilai"].sum(), pal["terang"], jenis),
+            )
         if k == "dim1":
-            return (f"{lbl['nilai']} per {lbl['dim1'].lower()}", "Total pada periode terpilih",
-                    g_peringkat(now.groupby("dim1")["nilai"].sum(), "#8FB5AE", jenis))
+            return (
+                f"{lbl['nilai']} per {lbl['dim1'].lower()}",
+                "Total pada periode terpilih",
+                g_peringkat(now.groupby("dim1")["nilai"].sum(), "#8FB5AE", jenis),
+            )
         if k == "heatmap":
-            return (f"{lbl['dim1']} dan {lbl['dim2'].lower()}", f"{satuan_txt}, warna lebih pekat berarti lebih tinggi",
-                    g_heatmap(now, skala, satuan, pal))
-        return ("Pola per hari dalam seminggu", f"Rata-rata {lbl['nilai'].lower()} per hari",
-                g_pola_hari(h_nilai, pal, jenis))
+            return (
+                f"{lbl['dim1']} dan {lbl['dim2'].lower()}",
+                f"{satuan_txt}, warna lebih pekat berarti lebih tinggi",
+                g_heatmap(now, skala, satuan, pal),
+            )
+        return (
+            "Pola per hari dalam seminggu",
+            f"Rata-rata {lbl['nilai'].lower()} per hari",
+            g_pola_hari(h_nilai, pal, jenis),
+        )
 
     def isi_ringkasan() -> None:
         kunci = [k for k in LEBAR if k in widget and (ada_dim2 or k not in ("dim2", "heatmap"))]
@@ -957,7 +1108,9 @@ def render_dashboard(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
         tabel = now.groupby("dim1").agg(nilai=("nilai", "sum")).reset_index()
         cfg = {
             "dim1": st.column_config.TextColumn(lbl["dim1"]),
-            "nilai": st.column_config.NumberColumn(lbl["nilai"] + (" (Rp)" if jenis == "rupiah" else ""), format="localized"),
+            "nilai": st.column_config.NumberColumn(
+                lbl["nilai"] + (" (Rp)" if jenis == "rupiah" else ""), format="localized"
+            ),
         }
         if "jumlah" in now.columns:
             tabel["jumlah"] = now.groupby("dim1")["jumlah"].sum().reindex(tabel["dim1"]).values
@@ -976,14 +1129,23 @@ def render_dashboard(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
 
         st.write("")
         st.markdown('<div class="judul-kartu">Data mentah</div>', unsafe_allow_html=True)
-        nama_kolom = {"tanggal": "Tanggal", "dim1": lbl["dim1"], "dim2": lbl["dim2"], "nilai": lbl["nilai"],
-                      "jumlah": lbl["jumlah"], "tambahan": lbl["tambahan"]}
+        nama_kolom = {
+            "tanggal": "Tanggal",
+            "dim1": lbl["dim1"],
+            "dim2": lbl["dim2"],
+            "nilai": lbl["nilai"],
+            "jumlah": lbl["jumlah"],
+            "tambahan": lbl["tambahan"],
+        }
         mentah = now.assign(tanggal=now["tanggal"].dt.date).sort_values("tanggal", ascending=False)
         mentah = mentah.rename(columns=nama_kolom)
         st.dataframe(mentah, hide_index=True, width="stretch", height=320)
         st.download_button(
-            "Unduh data (CSV)", data=mentah.to_csv(index=False).encode("utf-8"),
-            file_name=f"{d['nama'].lower().replace(' ', '_')}.csv", mime="text/csv", key=f"unduh_{did}",
+            "Unduh data (CSV)",
+            data=mentah.to_csv(index=False).encode("utf-8"),
+            file_name=f"{d['nama'].lower().replace(' ', '_')}.csv",
+            mime="text/csv",
+            key=f"unduh_{did}",
         )
 
     if "tabel" in widget:
@@ -1079,7 +1241,7 @@ class HubMqtt:
             dasar = next((d for d in self._baris if topik.startswith(d + "/")), None)
         if dasar is None:
             return
-        nama = topik[len(dasar) + 1:]
+        nama = topik[len(dasar) + 1 :]
         if nama not in KUNCI_LIVE:
             return
         nilai = self._ubah(nama, pesan.payload.decode("utf-8", "ignore").strip())
@@ -1108,7 +1270,9 @@ class HubMqtt:
             terakhir = self._pesan_terakhir.get(dasar)
         terpilih.reverse()
         df = pd.DataFrame(terpilih, columns=["waktu", *KUNCI_LIVE])
-        return df, dict(terhubung=self.terhubung, galat=self.galat, alamat=self.alamat, terakhir=terakhir, keadaan=kead)
+        return df, dict(
+            terhubung=self.terhubung, galat=self.galat, alamat=self.alamat, terakhir=terakhir, keadaan=kead
+        )
 
 
 @st.cache_resource(show_spinner=False)
@@ -1166,13 +1330,31 @@ def kartu_live(label: str, nilai: str, ket: str, seri: pd.Series, utama: bool, p
 
 def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict) -> go.Figure:
     fig = go.Figure()
-    fig.add_scatter(x=df["waktu"], y=df["sensor1"], name=l1, mode="lines", connectgaps=False,
-                    line=dict(color=pal["terang"], width=2.5), hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>")
-    fig.add_scatter(x=df["waktu"], y=df["sensor2"], name=l2, mode="lines", connectgaps=False,
-                    line=dict(color="#8FB5AE", width=2.5), hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>")
-    fig.add_hline(y=ambang, line=dict(color="#7F918D", width=1.5, dash="dash"),
-                  annotation_text=f"Ambang {ambang:.0f} cm", annotation_position="top left",
-                  annotation_font=dict(color="#93A5A1", size=11))
+    fig.add_scatter(
+        x=df["waktu"],
+        y=df["sensor1"],
+        name=l1,
+        mode="lines",
+        connectgaps=False,
+        line=dict(color=pal["terang"], width=2.5),
+        hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
+    )
+    fig.add_scatter(
+        x=df["waktu"],
+        y=df["sensor2"],
+        name=l2,
+        mode="lines",
+        connectgaps=False,
+        line=dict(color="#8FB5AE", width=2.5),
+        hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
+    )
+    fig.add_hline(
+        y=ambang,
+        line=dict(color="#7F918D", width=1.5, dash="dash"),
+        annotation_text=f"Ambang {ambang:.0f} cm",
+        annotation_position="top left",
+        annotation_font=dict(color="#93A5A1", size=11),
+    )
     fig.update_yaxes(ticksuffix=" cm", rangemode="tozero")
     fig.update_xaxes(tickformat="%H:%M", hoverformat="%d/%m %H:%M:%S")
     fig.update_layout(hovermode="x unified")
@@ -1181,10 +1363,19 @@ def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict) -
 
 def g_live_status(df: pd.DataFrame, pal: dict) -> go.Figure:
     fig = go.Figure()
-    for kolom, nama, warna, garis in (("relay", "Relay dan LED", pal["terang"], "solid"), ("status", "Sistem", "#8FB5AE", "dot")):
-        fig.add_scatter(x=df["waktu"], y=df[kolom], name=nama, mode="lines", line=dict(color=warna, width=2.2, shape="hv", dash=garis),
-                        text=[teks_bool(v, "Hidup", "Mati") for v in df[kolom]],
-                        hovertemplate="%{text}<extra>%{fullData.name}</extra>")
+    for kolom, nama, warna, garis in (
+        ("relay", "Relay dan LED", pal["terang"], "solid"),
+        ("status", "Sistem", "#8FB5AE", "dot"),
+    ):
+        fig.add_scatter(
+            x=df["waktu"],
+            y=df[kolom],
+            name=nama,
+            mode="lines",
+            line=dict(color=warna, width=2.2, shape="hv", dash=garis),
+            text=[teks_bool(v, "Hidup", "Mati") for v in df[kolom]],
+            hovertemplate="%{text}<extra>%{fullData.name}</extra>",
+        )
     fig.update_yaxes(range=[-0.15, 1.15], tickvals=[0, 1], ticktext=["Mati", "Hidup"])
     fig.update_xaxes(tickformat="%H:%M", hoverformat="%d/%m %H:%M:%S")
     fig.update_layout(hovermode="x unified")
@@ -1193,8 +1384,14 @@ def g_live_status(df: pd.DataFrame, pal: dict) -> go.Figure:
 
 def g_live_servo(df: pd.DataFrame, pal: dict) -> go.Figure:
     fig = go.Figure()
-    fig.add_scatter(x=df["waktu"], y=df["servo"], name="Servo", mode="lines", line=dict(color=pal["terang"], width=2.5, shape="hv"),
-                    hovertemplate="%{y:.0f}°<extra>Servo</extra>")
+    fig.add_scatter(
+        x=df["waktu"],
+        y=df["servo"],
+        name="Servo",
+        mode="lines",
+        line=dict(color=pal["terang"], width=2.5, shape="hv"),
+        hovertemplate="%{y:.0f}°<extra>Servo</extra>",
+    )
     fig.update_yaxes(ticksuffix="°", rangemode="tozero")
     fig.update_xaxes(tickformat="%H:%M", hoverformat="%d/%m %H:%M:%S")
     fig.update_layout(hovermode="x unified")
@@ -1203,8 +1400,9 @@ def g_live_servo(df: pd.DataFrame, pal: dict) -> go.Figure:
 
 def filter_live(d: dict) -> dict:
     st.markdown('<div class="sb-label">Rentang grafik</div>', unsafe_allow_html=True)
-    pilih = st.selectbox("Rentang grafik", list(RENTANG_LIVE), index=1, key=f"rentang_live_{d['id']}",
-                         label_visibility="collapsed")
+    pilih = st.selectbox(
+        "Rentang grafik", list(RENTANG_LIVE), index=1, key=f"rentang_live_{d['id']}", label_visibility="collapsed"
+    )
     return dict(menit=RENTANG_LIVE[pilih], valid=True)
 
 
@@ -1213,6 +1411,8 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
     did, menit = d["id"], f["menit"]
     l1, l2, ambang = cfg["label1"], cfg["label2"], float(cfg["ambang"])
     dasar = str(cfg["topik"]).strip().strip("/")
+    paket_ai, _ = muat_model_ai()
+    pil_ai = '<span class="pil aksen">Model AI Aktif</span>' if paket_ai is not None else ""
 
     def kepala(pil: str) -> None:
         st.markdown(
@@ -1223,8 +1423,10 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
 
     def isi() -> None:
         if not dasar:
-            kepala('<span class="pil">Topik belum diisi</span>')
-            st.info("Isi topik MQTT dashboard ini di panel admin (Kelola dashboard, Edit). Nilainya harus sama dengan TOPIC_BASE di sketch ESP32.")
+            kepala('<span class="pil">Topik belum diisi</span>' + pil_ai)
+            st.info(
+                "Isi topik MQTT dashboard ini di panel admin (Kelola dashboard, Edit). Nilainya harus sama dengan TOPIC_BASE di sketch ESP32."
+            )
             return
         try:
             df, info = ambil_live(dasar, menit)
@@ -1237,25 +1439,38 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             st.error(f"Tidak bisa memulai koneksi MQTT. {type(e).__name__}: {e}")
             return
 
-        broker = ('<span class="pil on">Broker terhubung</span>' if info["terhubung"]
-                  else '<span class="pil off">Broker belum terhubung</span>')
+        broker = (
+            '<span class="pil on">Broker terhubung</span>'
+            if info["terhubung"]
+            else '<span class="pil off">Broker belum terhubung</span>'
+        )
         terakhir = info["terakhir"]
         if terakhir is None:
-            kepala(broker + '<span class="pil off">Belum ada data</span>')
+            kepala(broker + '<span class="pil off">Belum ada data</span>' + pil_ai)
             if not info["terhubung"]:
                 st.info(f"Sedang menyambung ke broker {info['alamat']}. {info['galat']}")
             else:
-                st.info(f"Terhubung ke broker, tetapi belum ada pesan di topik {dasar}/... "
-                        "Pastikan ESP32 menyala dan TOPIC_BASE di sketch sama persis. "
-                        "Riwayat grafik hanya terkumpul selama aplikasi ini berjalan.")
+                st.info(
+                    f"Terhubung ke broker, tetapi belum ada pesan di topik {dasar}/... "
+                    "Pastikan ESP32 menyala dan TOPIC_BASE di sketch sama persis. "
+                    "Riwayat grafik hanya terkumpul selama aplikasi ini berjalan."
+                )
             return
 
         umur = (pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None) - terakhir).total_seconds()
         online = umur <= float(cfg["offline"])
-        perangkat = (f'<span class="pil on">ESP32 online, {umur_teks(umur)}</span>' if online
-                     else f'<span class="pil off">ESP32 offline, data terakhir {umur_teks(umur)}</span>')
-        kepala(broker + perangkat + f'<span class="pil">{len(df)} data</span>'
-               f'<span class="pil">Segar tiap {int(cfg["refresh"])} detik</span>')
+        perangkat = (
+            f'<span class="pil on">ESP32 online, {umur_teks(umur)}</span>'
+            if online
+            else f'<span class="pil off">ESP32 offline, data terakhir {umur_teks(umur)}</span>'
+        )
+        kepala(
+            broker
+            + perangkat
+            + pil_ai
+            + f'<span class="pil">{len(df)} data</span>'
+            + f'<span class="pil">Segar tiap {int(cfg["refresh"])} detik</span>'
+        )
         if df.empty:
             st.info(f"Tidak ada data dalam {menit} menit terakhir. Pilih rentang yang lebih panjang di sidebar.")
             return
@@ -1266,7 +1481,11 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             return "-" if x is None or pd.isna(x) else f"{x:.1f} cm"
 
         def ambang_txt(x) -> str:
-            return "sensor tidak terbaca" if x is None or pd.isna(x) else ("di bawah ambang" if x < ambang else "di atas ambang")
+            return (
+                "sensor tidak terbaca"
+                if x is None or pd.isna(x)
+                else ("di bawah ambang" if x < ambang else "di atas ambang")
+            )
 
         s1, s2 = kead.get("sensor1", np.nan), kead.get("sensor2", np.nan)
         sistem = teks_bool(kead.get("status", np.nan), "ON", "OFF")
@@ -1277,32 +1496,52 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             ("Relay dan LED", teks_bool(kead.get("relay", np.nan), "HIDUP", "MATI"), f"Sistem {sistem}", df["relay"].tail(60)),
             ("Servo", "-" if pd.isna(sudut) else f"{sudut:.0f}°", f"Sistem {sistem}", df["servo"].tail(60)),
         ]
-        for kolom, (label, nilai, ket, seri), n in zip(st.columns(4), kpi, range(4)):
+        if paket_ai is not None:
+            jarak_ai = s1 if pd.notna(s1) else s2
+            status_ai, yakin_ai = prediksi_ai(jarak_ai)
+            ket_ai = f"Keyakinan {yakin_ai:.0f}%" if yakin_ai is not None else "Menunggu bacaan sensor"
+            kpi.append(("Prediksi AI", status_ai, ket_ai, pd.Series(dtype=float)))
+
+        for kolom, (label, nilai, ket, seri), n in zip(st.columns(len(kpi)), kpi, range(len(kpi))):
             kolom.markdown(kartu_live(label, nilai, ket, seri, n == 0, pal), unsafe_allow_html=True)
 
         st.write("")
         grafik = ringkas_live(df, menit)
         a, b = st.columns([2, 1])
         with a:
-            kartu_grafik(did, "live_jarak", "Jarak sensor", "Dalam sentimeter, garis putus-putus adalah ambang", g_live_jarak(grafik, l1, l2, ambang, pal))
+            kartu_grafik(
+                did,
+                "live_jarak",
+                "Jarak sensor",
+                "Dalam sentimeter, garis putus-putus adalah ambang",
+                g_live_jarak(grafik, l1, l2, ambang, pal),
+            )
         with b:
-            kartu_grafik(did, "live_status", "Relay dan sistem", "Hidup atau mati dari waktu ke waktu", g_live_status(grafik, pal))
+            kartu_grafik(
+                did, "live_status", "Relay dan sistem", "Hidup atau mati dari waktu ke waktu", g_live_status(grafik, pal)
+            )
         c, e = st.columns([1, 2])
         with c:
             kartu_grafik(did, "live_servo", "Sudut servo", "Posisi servo dalam derajat", g_live_servo(grafik, pal))
         with e:
             with st.container(key=f"kartu_{did}_live_tabel"):
-                st.markdown('<div class="judul-kartu">Data terbaru</div><div class="sub-kartu">20 data terakhir dari ESP32</div>',
-                            unsafe_allow_html=True)
+                st.markdown(
+                    '<div class="judul-kartu">Data terbaru</div><div class="sub-kartu">20 data terakhir dari ESP32</div>',
+                    unsafe_allow_html=True,
+                )
                 baru = df.tail(20).iloc[::-1]
-                tabel = pd.DataFrame({
+                data_tabel = {
                     "Waktu": baru["waktu"].dt.strftime("%H:%M:%S"),
                     f"{l1} (cm)": baru["sensor1"].round(1),
                     f"{l2} (cm)": baru["sensor2"].round(1),
                     "Servo (°)": baru["servo"].round(0),
                     "Relay": baru["relay"].map(lambda v: teks_bool(v, "Hidup", "Mati")),
                     "Sistem": baru["status"].map(lambda v: teks_bool(v, "ON", "OFF")),
-                })
+                }
+                if paket_ai is not None:
+                    seri_utama = baru["sensor1"].fillna(baru["sensor2"])
+                    data_tabel["Prediksi AI"] = prediksi_ai_seri(seri_utama)
+                tabel = pd.DataFrame(data_tabel)
                 st.dataframe(tabel, hide_index=True, width="stretch", height=262)
 
     st.fragment(run_every=int(cfg["refresh"]))(isi)()
@@ -1334,7 +1573,11 @@ def bentuk_log(mentah: pd.DataFrame, k: dict) -> pd.DataFrame:
     if pd.api.types.is_datetime64_any_dtype(kol_tgl) and not pakai_jam:
         waktu = kol_tgl
     else:
-        teks = kol_tgl.dt.strftime("%Y-%m-%d") if pd.api.types.is_datetime64_any_dtype(kol_tgl) else kol_tgl.astype(str).str.strip()
+        teks = (
+            kol_tgl.dt.strftime("%Y-%m-%d")
+            if pd.api.types.is_datetime64_any_dtype(kol_tgl)
+            else kol_tgl.astype(str).str.strip()
+        )
         if pakai_jam:
             teks = teks + " " + mentah[jam].astype(str).str.strip().str.replace(r"[;.]", ":", regex=True)
         waktu = ke_tanggal(teks)
@@ -1420,11 +1663,23 @@ def kepala_html(d: dict, pil: str) -> str:
 def g_log_jarak(df: pd.DataFrame, batas: list[float], pal: dict) -> go.Figure:
     df = kurangi(df)
     fig = go.Figure()
-    fig.add_scatter(x=df["waktu"], y=df["jarak"], name="Jarak", mode="lines", connectgaps=False,
-                    line=dict(color=pal["terang"], width=2.2), hovertemplate="%{y:.1f} cm<extra>Jarak</extra>")
+    fig.add_scatter(
+        x=df["waktu"],
+        y=df["jarak"],
+        name="Jarak",
+        mode="lines",
+        connectgaps=False,
+        line=dict(color=pal["terang"], width=2.2),
+        hovertemplate="%{y:.1f} cm<extra>Jarak</extra>",
+    )
     for b in batas:
-        fig.add_hline(y=b, line=dict(color="#7F918D", width=1.3, dash="dash"), annotation_text=f"Batas {b:g} cm",
-                      annotation_position="top left", annotation_font=dict(color="#93A5A1", size=11))
+        fig.add_hline(
+            y=b,
+            line=dict(color="#7F918D", width=1.3, dash="dash"),
+            annotation_text=f"Batas {b:g} cm",
+            annotation_position="top left",
+            annotation_font=dict(color="#93A5A1", size=11),
+        )
     fig.update_yaxes(ticksuffix=" cm", rangemode="tozero")
     fig.update_xaxes(hoverformat="%d/%m %H:%M:%S")
     fig.update_layout(hovermode="x unified")
@@ -1434,9 +1689,15 @@ def g_log_jarak(df: pd.DataFrame, batas: list[float], pal: dict) -> go.Figure:
 def g_log_status(df: pd.DataFrame, pal: dict) -> go.Figure:
     hitung = df["status"].value_counts()
     fig = go.Figure(
-        go.Bar(x=list(hitung.index), y=hitung.values, marker_color=[warna_status(n, pal) for n in hitung.index],
-               text=hitung.values, textposition="outside", cliponaxis=False,
-               hovertemplate="%{x}: %{y} data<extra></extra>")
+        go.Bar(
+            x=list(hitung.index),
+            y=hitung.values,
+            marker_color=[warna_status(n, pal) for n in hitung.index],
+            text=hitung.values,
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="%{x}: %{y} data<extra></extra>",
+        )
     )
     fig.update_yaxes(visible=False, range=[0, float(hitung.max()) * 1.2 if len(hitung) else 1])
     return tata(fig, 330)
@@ -1444,8 +1705,14 @@ def g_log_status(df: pd.DataFrame, pal: dict) -> go.Figure:
 
 def filter_log(d: dict, df: pd.DataFrame) -> dict:
     did, versi = d["id"], d.get("versi", "0")
-    opsi = {"Semua data": None, "5 menit terakhir": 5, "15 menit terakhir": 15, "1 jam terakhir": 60,
-            "6 jam terakhir": 360, "24 jam terakhir": 1440}
+    opsi = {
+        "Semua data": None,
+        "5 menit terakhir": 5,
+        "15 menit terakhir": 15,
+        "1 jam terakhir": 60,
+        "6 jam terakhir": 360,
+        "24 jam terakhir": 1440,
+    }
     st.markdown('<div class="sb-label">Rentang data</div>', unsafe_allow_html=True)
     pilih = st.selectbox("Rentang data", list(opsi), key=f"rentang_log_{did}_{versi}", label_visibility="collapsed")
     status = None
@@ -1459,16 +1726,23 @@ def filter_log(d: dict, df: pd.DataFrame) -> dict:
 def render_log(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
     did = d["id"]
     batas = [float(b) for b in (d.get("log") or {}).get("batas", []) if b and float(b) > 0]
+    paket_ai, _ = muat_model_ai()
     now = df
     if f["menit"]:
         now = now[now["waktu"] >= df["waktu"].max() - pd.Timedelta(minutes=f["menit"])]
     if f["status"] is not None:
         now = now[now["status"].isin(f["status"]) | now["status"].isna()]
 
-    pil = f'<span class="pil">Berkas {esc(d.get("nama_file") or "log")}</span><span class="pil">{len(now)} data</span>'
+    pil_ai = '<span class="pil aksen">Model AI Aktif</span>' if paket_ai is not None else ""
+    pil = (
+        f'<span class="pil">Berkas {esc(d.get("nama_file") or "log")}</span>'
+        f'<span class="pil">{len(now)} data</span>' + pil_ai
+    )
     if not now.empty:
-        pil = (f'<span class="pil aksen">{tgl(now["waktu"].min())} {now["waktu"].min():%H:%M} sampai '
-               f'{now["waktu"].max():%H:%M:%S}</span>') + pil
+        pil = (
+            f'<span class="pil aksen">{tgl(now["waktu"].min())} {now["waktu"].min():%H:%M} sampai '
+            f'{now["waktu"].max():%H:%M:%S}</span>'
+        ) + pil
     st.markdown(kepala_html(d, pil), unsafe_allow_html=True)
     if now.empty:
         st.warning("Tidak ada data untuk filter yang dipilih. Ubah rentang data atau status di sidebar.")
@@ -1479,15 +1753,32 @@ def render_log(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
     led = led_teks(akhir)
     n_valid = int(now["valid"].sum())
     kpi = [
-        ("Jarak terakhir", "-" if pd.isna(akhir["jarak"]) else f"{akhir['jarak']:.1f} cm",
-         f"pukul {akhir['waktu']:%H:%M:%S}", now["jarak"].tail(60)),
-        ("Rata-rata jarak", "-" if ok.empty else f"{ok.mean():.1f} cm",
-         "-" if ok.empty else f"min {ok.min():.1f}, maks {ok.max():.1f}", now["jarak"].tail(60)),
-        ("Status terakhir", akhir["status"] if pd.notna(akhir["status"]) else "-",
-         f"LED {led}" if led else "dari kolom status", pd.Series(dtype=float)),
+        (
+            "Jarak terakhir",
+            "-" if pd.isna(akhir["jarak"]) else f"{akhir['jarak']:.1f} cm",
+            f"pukul {akhir['waktu']:%H:%M:%S}",
+            now["jarak"].tail(60),
+        ),
+        (
+            "Rata-rata jarak",
+            "-" if ok.empty else f"{ok.mean():.1f} cm",
+            "-" if ok.empty else f"min {ok.min():.1f}, maks {ok.max():.1f}",
+            now["jarak"].tail(60),
+        ),
+        (
+            "Status terakhir",
+            akhir["status"] if pd.notna(akhir["status"]) else "-",
+            f"LED {led}" if led else "dari kolom status",
+            pd.Series(dtype=float),
+        ),
         ("Data valid", f"{n_valid / len(now) * 100:.0f}%", f"{n_valid} dari {len(now)} data", now["valid"].astype(float).tail(60)),
     ]
-    for kolom, (label, nilai, ket, seri), n in zip(st.columns(4), kpi, range(4)):
+    if paket_ai is not None:
+        status_ai, yakin_ai = prediksi_ai(akhir["jarak"])
+        ket_ai = f"Keyakinan {yakin_ai:.0f}%" if yakin_ai is not None else "Data tidak valid"
+        kpi.append(("Prediksi AI", status_ai, ket_ai, pd.Series(dtype=float)))
+
+    for kolom, (label, nilai, ket, seri), n in zip(st.columns(len(kpi)), kpi, range(len(kpi))):
         kolom.markdown(kartu_live(label, str(nilai), ket, seri, n == 0, pal), unsafe_allow_html=True)
 
     st.write("")
@@ -1495,28 +1786,52 @@ def render_log(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
     if ada_status:
         a, b = st.columns([2, 1])
         with a:
-            kartu_grafik(did, "log_jarak", "Jarak sensor", "Dalam sentimeter, garis putus-putus adalah batas", g_log_jarak(now, batas, pal))
+            kartu_grafik(
+                did,
+                "log_jarak",
+                "Jarak sensor",
+                "Dalam sentimeter, garis putus-putus adalah batas",
+                g_log_jarak(now, batas, pal),
+            )
         with b:
-            kartu_grafik(did, "log_status", "Jumlah data per status", "Banyaknya pembacaan di tiap status", g_log_status(now, pal))
+            kartu_grafik(
+                did, "log_status", "Jumlah data per status", "Banyaknya pembacaan di tiap status", g_log_status(now, pal)
+            )
     else:
-        kartu_grafik(did, "log_jarak", "Jarak sensor", "Dalam sentimeter, garis putus-putus adalah batas", g_log_jarak(now, batas, pal))
+        kartu_grafik(
+            did,
+            "log_jarak",
+            "Jarak sensor",
+            "Dalam sentimeter, garis putus-putus adalah batas",
+            g_log_jarak(now, batas, pal),
+        )
 
     def kartu_tabel() -> None:
         with st.container(key=f"kartu_{did}_log_tabel"):
-            st.markdown('<div class="judul-kartu">Data terbaru</div><div class="sub-kartu">20 pembacaan terakhir pada rentang terpilih</div>',
-                        unsafe_allow_html=True)
+            st.markdown(
+                '<div class="judul-kartu">Data terbaru</div><div class="sub-kartu">20 pembacaan terakhir pada rentang terpilih</div>',
+                unsafe_allow_html=True,
+            )
             baru = now.tail(20).iloc[::-1]
-            tabel = pd.DataFrame({
+            data_tabel = {
                 "Waktu": baru["waktu"].dt.strftime("%d/%m %H:%M:%S"),
                 "Jarak (cm)": baru["jarak"].round(1),
                 "Status": baru["status"],
                 "Servo (°)": baru["servo"].round(0),
                 "LED": [led_teks(r) for _, r in baru.iterrows()],
                 "Valid": baru["valid"].map({True: "Ya", False: "Tidak"}),
-            })
+            }
+            if paket_ai is not None:
+                data_tabel["Prediksi AI"] = prediksi_ai_seri(baru["jarak"])
+            tabel = pd.DataFrame(data_tabel)
             st.dataframe(tabel, hide_index=True, width="stretch", height=262)
-            st.download_button("Unduh data terfilter (CSV)", data=now.to_csv(index=False).encode("utf-8"),
-                               file_name=f"{d['nama'].lower().replace(' ', '_')}_log.csv", mime="text/csv", key=f"unduh_log_{did}")
+            st.download_button(
+                "Unduh data terfilter (CSV)",
+                data=now.to_csv(index=False).encode("utf-8"),
+                file_name=f"{d['nama'].lower().replace(' ', '_')}_log.csv",
+                mime="text/csv",
+                key=f"unduh_log_{did}",
+            )
 
     if ada_servo:
         c, e = st.columns([1, 2])
@@ -1594,10 +1909,20 @@ def simpan_baru(v: dict) -> None:
     k = muat_konfig()
     did = uuid.uuid4().hex[:8]
     d = {
-        "id": did, "nama": v["nama"].strip(), "ikon": v["ikon"] or "📊", "deskripsi": v["deskripsi"].strip(),
-        "aktif": True, "warna": v["warna"], "sumber": v["sumber"], "file": None, "nama_file": None,
-        "versi": uuid.uuid4().hex[:6], "kolom": v["kolom"], "label": v["label"],
-        "format_nilai": v["format_nilai"], "widget": v["widget"],
+        "id": did,
+        "nama": v["nama"].strip(),
+        "ikon": v["ikon"] or "📊",
+        "deskripsi": v["deskripsi"].strip(),
+        "aktif": True,
+        "warna": v["warna"],
+        "sumber": v["sumber"],
+        "file": None,
+        "nama_file": None,
+        "versi": uuid.uuid4().hex[:6],
+        "kolom": v["kolom"],
+        "label": v["label"],
+        "format_nilai": v["format_nilai"],
+        "widget": v["widget"],
     }
     if v["sumber"] == "live":
         d["live"] = v.get("live")
@@ -1614,8 +1939,14 @@ def simpan_edit(id_: str, v: dict) -> None:
     k = muat_konfig()
     d = next(x for x in k["dashboards"] if x["id"] == id_)
     d.update(
-        nama=v["nama"].strip(), ikon=v["ikon"] or "📊", deskripsi=v["deskripsi"].strip(), warna=v["warna"],
-        kolom=v["kolom"], label=v["label"], format_nilai=v["format_nilai"], widget=v["widget"],
+        nama=v["nama"].strip(),
+        ikon=v["ikon"] or "📊",
+        deskripsi=v["deskripsi"].strip(),
+        warna=v["warna"],
+        kolom=v["kolom"],
+        label=v["label"],
+        format_nilai=v["format_nilai"],
+        widget=v["widget"],
         versi=uuid.uuid4().hex[:6],
     )
     if v.get("live"):
@@ -1670,21 +2001,42 @@ def periksa_kolom(pr: pd.DataFrame, kolom: dict) -> list[str]:
 def form_live(prefix: str, d: dict, nama: str, ikon: str, deskripsi: str, warna: str) -> dict:
     cfg = {**LIVE_BAWAAN, **(d.get("live") or {})}
     mq = pengaturan_mqtt()
-    st.caption(f"Dashboard membaca data dari broker MQTT {mq['host']}:{mq['port']}. Broker diatur lewat Secrets "
-               "(MQTT_HOST, MQTT_PORT, dan bila perlu MQTT_USERNAME, MQTT_PASSWORD, MQTT_TLS).")
+    st.caption(
+        f"Dashboard membaca data dari broker MQTT {mq['host']}:{mq['port']}. Broker diatur lewat Secrets "
+        "(MQTT_HOST, MQTT_PORT, dan bila perlu MQTT_USERNAME, MQTT_PASSWORD, MQTT_TLS)."
+    )
     st.markdown("**Topik dan sensor**")
-    topik = st.text_input("Topik dasar MQTT", cfg["topik"], key=f"{prefix}_topik", placeholder="contoh: wistara-7k2/hydroflow",
-                          help="Harus sama persis dengan TOPIC_BASE di sketch ESP32, tanpa garis miring di akhir.")
+    topik = st.text_input(
+        "Topik dasar MQTT",
+        cfg["topik"],
+        key=f"{prefix}_topik",
+        placeholder="contoh: wistara-7k2/hydroflow",
+        help="Harus sama persis dengan TOPIC_BASE di sketch ESP32, tanpa garis miring di akhir.",
+    )
     k1, k2 = st.columns(2)
     label1 = k1.text_input("Nama sensor ultrasonik 1", cfg["label1"], key=f"{prefix}_label1")
     label2 = k2.text_input("Nama sensor ultrasonik 2", cfg["label2"], key=f"{prefix}_label2")
     r1, r2, r3 = st.columns(3)
-    ambang = r1.number_input("Ambang jarak (cm)", min_value=1.0, value=float(cfg["ambang"]), step=1.0, key=f"{prefix}_ambang",
-                             help="Sama dengan THRESHOLD_CM di sketch. Dipakai untuk garis batas di grafik.")
-    refresh = r2.number_input("Segarkan setiap (detik)", min_value=1, max_value=60, value=int(cfg["refresh"]), step=1,
-                              key=f"{prefix}_refresh")
-    offline = r3.number_input("Offline setelah (detik)", min_value=5, max_value=3600, value=int(cfg["offline"]), step=5,
-                              key=f"{prefix}_offline", help="ESP32 dianggap mati bila tidak ada kiriman selama ini.")
+    ambang = r1.number_input(
+        "Ambang jarak (cm)",
+        min_value=1.0,
+        value=float(cfg["ambang"]),
+        step=1.0,
+        key=f"{prefix}_ambang",
+        help="Sama dengan THRESHOLD_CM di sketch. Dipakai untuk garis batas di grafik.",
+    )
+    refresh = r2.number_input(
+        "Segarkan setiap (detik)", min_value=1, max_value=60, value=int(cfg["refresh"]), step=1, key=f"{prefix}_refresh"
+    )
+    offline = r3.number_input(
+        "Offline setelah (detik)",
+        min_value=5,
+        max_value=3600,
+        value=int(cfg["offline"]),
+        step=5,
+        key=f"{prefix}_offline",
+        help="ESP32 dianggap mati bila tidak ada kiriman selama ini.",
+    )
     galat: list[str] = []
     if not nama.strip():
         galat.append("Nama dashboard wajib diisi.")
@@ -1695,10 +2047,28 @@ def form_live(prefix: str, d: dict, nama: str, ikon: str, deskripsi: str, warna:
         galat.append("Topik tidak boleh mengandung tanda # atau +.")
     for g in galat:
         st.warning(g)
-    live = {"topik": t, "label1": label1.strip() or LIVE_BAWAAN["label1"], "label2": label2.strip() or LIVE_BAWAAN["label2"],
-            "ambang": float(ambang), "refresh": int(refresh), "offline": int(offline)}
-    return dict(nama=nama, ikon=ikon.strip(), deskripsi=deskripsi, warna=warna, sumber="live", upload=None, kolom={},
-                label=dict(LABEL_BAWAAN), format_nilai="angka", widget=[], live=live, valid=not galat)
+    live = {
+        "topik": t,
+        "label1": label1.strip() or LIVE_BAWAAN["label1"],
+        "label2": label2.strip() or LIVE_BAWAAN["label2"],
+        "ambang": float(ambang),
+        "refresh": int(refresh),
+        "offline": int(offline),
+    }
+    return dict(
+        nama=nama,
+        ikon=ikon.strip(),
+        deskripsi=deskripsi,
+        warna=warna,
+        sumber="live",
+        upload=None,
+        kolom={},
+        label=dict(LABEL_BAWAAN),
+        format_nilai="angka",
+        widget=[],
+        live=live,
+        valid=not galat,
+    )
 
 
 def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: str, warna: str) -> dict:
@@ -1706,8 +2076,9 @@ def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: 
     kolom_lama = dict(cfg.get("kolom") or {})
     st.markdown("**Berkas log dari VS Code**")
     st.caption("Unggah CSV hasil dataset.py. Tiap baris adalah satu pembacaan sensor.")
-    upload = st.file_uploader("Berkas CSV" if baru else "Ganti berkas CSV (opsional)", type=["csv", "xlsx", "xls"],
-                              key=f"{prefix}_file")
+    upload = st.file_uploader(
+        "Berkas CSV" if baru else "Ganti berkas CSV (opsional)", type=["csv", "xlsx", "xls"], key=f"{prefix}_file"
+    )
     pratinjau = None
     try:
         if upload is not None:
@@ -1737,23 +2108,41 @@ def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: 
                 pos = dasar.index(t) if t else None
             return (pos or 0) if wajib else (0 if pos is None else pos + 1)
 
-        def pilih(wadah, label: str, peran: str, kata: list[str], wajib: bool = False, hindari=(), dasar=None, tambah="") -> str | None:
+        def pilih(
+            wadah, label: str, peran: str, kata: list[str], wajib: bool = False, hindari=(), dasar=None, tambah=""
+        ) -> str | None:
             dasar = opsi if dasar is None else dasar
             daftar = dasar if wajib else ["(tidak ada)"] + dasar
-            hasil = wadah.selectbox(label, daftar, index=indeks(dasar, peran, kata, wajib, hindari),
-                                    key=f"{prefix}_k_{peran}_{sfx}{tambah}")
+            hasil = wadah.selectbox(
+                label, daftar, index=indeks(dasar, peran, kata, wajib, hindari), key=f"{prefix}_k_{peran}_{sfx}{tambah}"
+            )
             return None if hasil == "(tidak ada)" else hasil
 
         st.markdown("**Pemetaan kolom**")
         c1, c2 = st.columns(2)
-        tanggal = pilih(c1, "Kolom tanggal atau waktu", "tanggal", ["tanggal", "date", "timestamp", "datetime", "waktu"], True)
+        tanggal = pilih(
+            c1, "Kolom tanggal atau waktu", "tanggal", ["tanggal", "date", "timestamp", "datetime", "waktu"], True
+        )
         opsi_jam = [c for c in opsi if c != tanggal]
-        jam = pilih(c2, "Kolom jam (kosongkan bila sudah menyatu dengan tanggal)", "jam", ["jam", "time"], False,
-                    dasar=opsi_jam, tambah=f"_{zlib.crc32(str(tanggal).encode())}")
+        jam = pilih(
+            c2,
+            "Kolom jam (kosongkan bila sudah menyatu dengan tanggal)",
+            "jam",
+            ["jam", "time"],
+            False,
+            dasar=opsi_jam,
+            tambah=f"_{zlib.crc32(str(tanggal).encode())}",
+        )
         c3, c4 = st.columns(2)
         jarak = pilih(c3, "Kolom jarak (cm)", "jarak", ["jarak", "distance", "dist"], True)
-        status = pilih(c4, "Kolom status (mis. AMAN)", "status", ["status", "kondisi", "level", "kategori"], False,
-                       hindari=("sensor", "valid", "code", "kode"))
+        status = pilih(
+            c4,
+            "Kolom status (mis. AMAN)",
+            "status",
+            ["status", "kondisi", "level", "kategori"],
+            False,
+            hindari=("sensor", "valid", "code", "kode"),
+        )
         c5, c6 = st.columns(2)
         servo = pilih(c5, "Kolom servo (derajat)", "servo", ["servo", "sudut", "angle"])
         valid = pilih(c6, "Kolom validitas sensor (mis. VALID)", "valid", ["valid", "sensor"])
@@ -1761,8 +2150,17 @@ def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: 
         led_m = pilih(c7, "Kolom LED merah", "led_m", ["merah", "red"])
         led_k = pilih(c8, "Kolom LED kuning", "led_k", ["kuning", "yellow"])
         led_h = pilih(c9, "Kolom LED hijau", "led_h", ["hijau", "green"])
-        kolom = {"tanggal": tanggal, "jam": jam, "jarak": jarak, "status": status, "servo": servo, "valid": valid,
-                 "led_m": led_m, "led_k": led_k, "led_h": led_h}
+        kolom = {
+            "tanggal": tanggal,
+            "jam": jam,
+            "jarak": jarak,
+            "status": status,
+            "servo": servo,
+            "valid": valid,
+            "led_m": led_m,
+            "led_k": led_k,
+            "led_h": led_h,
+        }
         try:
             uji = bentuk_log(pratinjau, kolom)
             if len(uji) < len(pratinjau) * 0.5:
@@ -1776,25 +2174,51 @@ def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: 
     st.caption("Isi 0 untuk menyembunyikan. Nilai awal sama dengan konstanta di skrip.")
     b1, b2, b3 = st.columns(3)
     nilai_batas = [
-        b1.number_input("Batas 1", min_value=0.0, value=float(batas[0]) if len(batas) > 0 else 0.0, step=1.0, key=f"{prefix}_b1"),
-        b2.number_input("Batas 2", min_value=0.0, value=float(batas[1]) if len(batas) > 1 else 0.0, step=1.0, key=f"{prefix}_b2"),
-        b3.number_input("Batas 3", min_value=0.0, value=float(batas[2]) if len(batas) > 2 else 0.0, step=1.0, key=f"{prefix}_b3"),
+        b1.number_input(
+            "Batas 1", min_value=0.0, value=float(batas[0]) if len(batas) > 0 else 0.0, step=1.0, key=f"{prefix}_b1"
+        ),
+        b2.number_input(
+            "Batas 2", min_value=0.0, value=float(batas[1]) if len(batas) > 1 else 0.0, step=1.0, key=f"{prefix}_b2"
+        ),
+        b3.number_input(
+            "Batas 3", min_value=0.0, value=float(batas[2]) if len(batas) > 2 else 0.0, step=1.0, key=f"{prefix}_b3"
+        ),
     ]
     if not nama.strip():
         galat.append("Nama dashboard wajib diisi.")
     for g in galat:
         if g != "Berkas data belum tersedia." or not baru:
             st.warning(g)
-    return dict(nama=nama, ikon=ikon.strip(), deskripsi=deskripsi, warna=warna, sumber="log", upload=upload, kolom={},
-                label=dict(LABEL_BAWAAN), format_nilai="angka", widget=[],
-                log={"kolom": kolom, "batas": [float(b) for b in nilai_batas]}, valid=not galat)
+    return dict(
+        nama=nama,
+        ikon=ikon.strip(),
+        deskripsi=deskripsi,
+        warna=warna,
+        sumber="log",
+        upload=upload,
+        kolom={},
+        label=dict(LABEL_BAWAAN),
+        format_nilai="angka",
+        widget=[],
+        log={"kolom": kolom, "batas": [float(b) for b in nilai_batas]},
+        valid=not galat,
+    )
 
 
 def form_dashboard(prefix: str, d: dict | None = None) -> dict:
     """Menampilkan formulir dashboard dan mengembalikan nilai isian serta status valid."""
     baru = d is None
-    d = d or {"nama": "", "ikon": "📈", "deskripsi": "", "warna": "Teal", "sumber": "csv", "kolom": {},
-              "label": dict(LABEL_BAWAAN), "format_nilai": "rupiah", "widget": list(WIDGET)}
+    d = d or {
+        "nama": "",
+        "ikon": "📈",
+        "deskripsi": "",
+        "warna": "Teal",
+        "sumber": "csv",
+        "kolom": {},
+        "label": dict(LABEL_BAWAAN),
+        "format_nilai": "rupiah",
+        "widget": list(WIDGET),
+    }
     lbl = {**LABEL_BAWAAN, **d.get("label", {})}
     galat: list[str] = []
 
@@ -1803,17 +2227,38 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
     nama = c1.text_input("Nama dashboard", d["nama"], key=f"{prefix}_nama", placeholder="Contoh: Penjualan Cabang Bandung")
     ikon = c2.text_input("Ikon (emoji)", d.get("ikon", "📊"), key=f"{prefix}_ikon", max_chars=4)
     deskripsi = st.text_input("Deskripsi singkat", d.get("deskripsi", ""), key=f"{prefix}_desk")
-    warna = st.radio("Warna tema", list(PALET), index=list(PALET).index(d.get("warna", "Teal")) if d.get("warna", "Teal") in PALET else 0,
-                     horizontal=True, key=f"{prefix}_warna")
+    warna = st.radio(
+        "Warna tema",
+        list(PALET),
+        index=list(PALET).index(d.get("warna", "Teal")) if d.get("warna", "Teal") in PALET else 0,
+        horizontal=True,
+        key=f"{prefix}_warna",
+    )
 
     st.markdown("**Sumber data**")
     sumber = d.get("sumber", "csv")
     if baru:
-        pilih = st.radio("Sumber", ["Unggah berkas CSV atau Excel", "Data simulasi (demo)", "Live dari ESP32 (MQTT)",
-                          "Log sensor dari VS Code (CSV)"],
-                         horizontal=True, key=f"{prefix}_sumber", label_visibility="collapsed")
-        sumber = ("csv" if pilih.startswith("Unggah") else "live" if pilih.startswith("Live")
-                  else "log" if pilih.startswith("Log") else "simulasi")
+        pilih = st.radio(
+            "Sumber",
+            [
+                "Unggah berkas CSV atau Excel",
+                "Data simulasi (demo)",
+                "Live dari ESP32 (MQTT)",
+                "Log sensor dari VS Code (CSV)",
+            ],
+            horizontal=True,
+            key=f"{prefix}_sumber",
+            label_visibility="collapsed",
+        )
+        sumber = (
+            "csv"
+            if pilih.startswith("Unggah")
+            else "live"
+            if pilih.startswith("Live")
+            else "log"
+            if pilih.startswith("Log")
+            else "simulasi"
+        )
 
     if sumber == "live":
         return form_live(prefix, d, nama, ikon, deskripsi, warna)
@@ -1825,8 +2270,9 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
         kolom = dashboard_bawaan()["kolom"] if baru else kolom
         st.caption("Data simulasi memakai kolom bawaan: tanggal, wilayah, kategori, pendapatan, order, pelanggan baru.")
     else:
-        upload = st.file_uploader("Berkas data" if baru else "Ganti berkas data (opsional)",
-                                  type=["csv", "xlsx", "xls"], key=f"{prefix}_file")
+        upload = st.file_uploader(
+            "Berkas data" if baru else "Ganti berkas data (opsional)", type=["csv", "xlsx", "xls"], key=f"{prefix}_file"
+        )
         pratinjau = None
         try:
             if upload is not None:
@@ -1847,7 +2293,12 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
             ada = bool(kolom)
             peran = [
                 ("tanggal", "Kolom tanggal", ["tanggal", "date", "tgl", "waktu", "time"], True),
-                ("nilai", "Kolom nilai utama (angka)", ["pendapatan", "revenue", "omzet", "penjualan", "sales", "amount", "total", "nilai"], True),
+                (
+                    "nilai",
+                    "Kolom nilai utama (angka)",
+                    ["pendapatan", "revenue", "omzet", "penjualan", "sales", "amount", "total", "nilai"],
+                    True,
+                ),
                 ("dim1", "Kolom dimensi 1 (mis. wilayah)", ["wilayah", "region", "kota", "cabang", "area", "provinsi"], True),
                 ("dim2", "Kolom dimensi 2 (opsional)", ["kategori", "category", "produk", "product", "jenis", "tipe"], False),
                 ("jumlah", "Kolom jumlah transaksi (opsional)", ["order", "transaksi", "qty", "jumlah", "kuantitas"], False),
@@ -1859,7 +2310,8 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
                 daftar = opsi if wajib else ["(tidak ada)"] + opsi
                 i = indeks_awal(opsi, kolom.get(kunci), kata, wajib, ada)
                 pilihan = (kiri if n % 2 == 0 else kanan).selectbox(
-                    teks, daftar, index=i, key=f"{prefix}_k_{kunci}_{sfx}")
+                    teks, daftar, index=i, key=f"{prefix}_k_{kunci}_{sfx}"
+                )
                 kolom_baru[kunci] = None if pilihan == "(tidak ada)" else pilihan
             kolom = kolom_baru
             try:
@@ -1870,8 +2322,12 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
     st.markdown("**Tampilan**")
     a, b = st.columns([2, 1])
     l_nilai = a.text_input("Nama metrik utama", lbl["nilai"], key=f"{prefix}_l_nilai")
-    fmt_pilih = b.selectbox("Format nilai", ["Rupiah", "Angka biasa"],
-                            index=0 if d.get("format_nilai", "rupiah") == "rupiah" else 1, key=f"{prefix}_fmt")
+    fmt_pilih = b.selectbox(
+        "Format nilai",
+        ["Rupiah", "Angka biasa"],
+        index=0 if d.get("format_nilai", "rupiah") == "rupiah" else 1,
+        key=f"{prefix}_fmt",
+    )
     l_dim1 = l_dim2 = l_jumlah = l_satuan = l_tambahan = None
     cols = st.columns(3)
     l_dim1 = cols[0].text_input("Sebutan dimensi 1", lbl["dim1"], key=f"{prefix}_l_dim1")
@@ -1884,15 +2340,24 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
         l_tambahan = cols[1].text_input("Nama metrik ketiga", lbl["tambahan"], key=f"{prefix}_l_tambahan")
 
     label = {
-        "nilai": l_nilai or LABEL_BAWAAN["nilai"], "dim1": l_dim1 or LABEL_BAWAAN["dim1"],
-        "dim2": l_dim2 or LABEL_BAWAAN["dim2"], "jumlah": l_jumlah or LABEL_BAWAAN["jumlah"],
-        "satuan": l_satuan or LABEL_BAWAAN["satuan"], "tambahan": l_tambahan or LABEL_BAWAAN["tambahan"],
+        "nilai": l_nilai or LABEL_BAWAAN["nilai"],
+        "dim1": l_dim1 or LABEL_BAWAAN["dim1"],
+        "dim2": l_dim2 or LABEL_BAWAAN["dim2"],
+        "jumlah": l_jumlah or LABEL_BAWAAN["jumlah"],
+        "satuan": l_satuan or LABEL_BAWAAN["satuan"],
+        "tambahan": l_tambahan or LABEL_BAWAAN["tambahan"],
     }
 
     st.markdown("**Bagian yang ditampilkan**")
     widget_awal = [w for w in d.get("widget", list(WIDGET)) if w in WIDGET]
-    widget = st.multiselect("Bagian", list(WIDGET), default=widget_awal, format_func=WIDGET.get,
-                            key=f"{prefix}_widget", label_visibility="collapsed")
+    widget = st.multiselect(
+        "Bagian",
+        list(WIDGET),
+        default=widget_awal,
+        format_func=WIDGET.get,
+        key=f"{prefix}_widget",
+        label_visibility="collapsed",
+    )
 
     if not nama.strip():
         galat.append("Nama dashboard wajib diisi.")
@@ -1900,9 +2365,19 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
         if g not in ("Berkas data belum tersedia.",) or not baru:
             st.warning(g)
 
-    return dict(nama=nama, ikon=ikon.strip(), deskripsi=deskripsi, warna=warna, sumber=sumber, upload=upload,
-                kolom=kolom, label=label, format_nilai="rupiah" if fmt_pilih == "Rupiah" else "angka",
-                widget=widget, valid=not galat)
+    return dict(
+        nama=nama,
+        ikon=ikon.strip(),
+        deskripsi=deskripsi,
+        warna=warna,
+        sumber=sumber,
+        upload=upload,
+        kolom=kolom,
+        label=label,
+        format_nilai="rupiah" if fmt_pilih == "Rupiah" else "angka",
+        widget=widget,
+        valid=not galat,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1923,8 +2398,11 @@ def form_login() -> None:
         st.write("")
         st.write("")
         with st.container(key="kartu_login"):
-            st.markdown('<div class="judul-kartu">Panel admin</div>'
-                        '<div class="sub-kartu">Masukkan PIN untuk mengelola dashboard.</div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div class="judul-kartu">Panel admin</div>'
+                '<div class="sub-kartu">Masukkan PIN untuk mengelola dashboard.</div>',
+                unsafe_allow_html=True,
+            )
             with st.form("form_login", border=False):
                 pin = st.text_input("PIN", type="password", placeholder="PIN admin", label_visibility="collapsed")
                 kirim = st.form_submit_button("Masuk", type="primary", width="stretch")
@@ -1970,7 +2448,9 @@ def halaman_admin() -> None:
     b2.button("Kunci panel", on_click=kunci_admin, width="stretch")
 
     if ambil_pin() == PIN_BAWAAN:
-        st.warning("PIN masih bawaan (admin123). Ganti lewat ADMIN_PIN di .streamlit/secrets.toml atau variabel lingkungan.")
+        st.warning(
+            "PIN masih bawaan (admin123). Ganti lewat ADMIN_PIN di .streamlit/secrets.toml atau variabel lingkungan."
+        )
 
     daftar = muat_konfig()["dashboards"]
     n_aktif = sum(1 for d in daftar if d.get("aktif"))
@@ -1989,7 +2469,9 @@ def halaman_admin() -> None:
         hapus = next((d for d in daftar if d["id"] == st.session_state.hapus_id), None)
         if hapus:
             with st.container(key="kartu_hapus"):
-                st.markdown(f"Hapus dashboard **{esc(hapus['nama'])}**? Berkas data yang diunggah ikut terhapus dan tindakan ini tidak bisa dibatalkan.")
+                st.markdown(
+                    f"Hapus dashboard **{esc(hapus['nama'])}**? Berkas data yang diunggah ikut terhapus dan tindakan ini tidak bisa dibatalkan."
+                )
                 x1, x2, _ = st.columns([1.3, 1, 5])
                 x1.button("Ya, hapus", type="primary", on_click=cb_hapus, args=(hapus["id"],), key="hapus_ya")
                 x2.button("Batal", on_click=cb_batal_hapus, key="hapus_batal")
@@ -2020,7 +2502,11 @@ def halaman_admin() -> None:
         for i, d in enumerate(daftar):
             with st.container(key=f"kartu_adm_{d['id']}"):
                 c = st.columns([5, 1.1, 0.7, 0.7, 0.9, 1], vertical_alignment="center")
-                status = '<span class="status on">Aktif</span>' if d.get("aktif") else '<span class="status off">Nonaktif</span>'
+                status = (
+                    '<span class="status on">Aktif</span>'
+                    if d.get("aktif")
+                    else '<span class="status off">Nonaktif</span>'
+                )
                 if d.get("sumber") == "simulasi":
                     asal = "Data simulasi"
                 elif d.get("sumber") == "live":
@@ -2036,8 +2522,17 @@ def halaman_admin() -> None:
                     unsafe_allow_html=True,
                 )
                 c[1].toggle("Aktif", value=bool(d.get("aktif")), key=f"aktif_{d['id']}", on_change=cb_aktif, args=(d["id"],))
-                c[2].button("↑", key=f"naik_{d['id']}", on_click=cb_pindah, args=(d["id"], -1), disabled=i == 0, help="Naikkan urutan")
-                c[3].button("↓", key=f"turun_{d['id']}", on_click=cb_pindah, args=(d["id"], 1), disabled=i == len(daftar) - 1, help="Turunkan urutan")
+                c[2].button(
+                    "↑", key=f"naik_{d['id']}", on_click=cb_pindah, args=(d["id"], -1), disabled=i == 0, help="Naikkan urutan"
+                )
+                c[3].button(
+                    "↓",
+                    key=f"turun_{d['id']}",
+                    on_click=cb_pindah,
+                    args=(d["id"], 1),
+                    disabled=i == len(daftar) - 1,
+                    help="Turunkan urutan",
+                )
                 c[4].button("Edit", key=f"edit_{d['id']}", on_click=cb_edit, args=(d["id"],), width="stretch")
                 c[5].button("Hapus", key=f"hapus_{d['id']}", on_click=cb_minta_hapus, args=(d["id"],), width="stretch")
 
@@ -2054,7 +2549,9 @@ def halaman_admin() -> None:
     with t3:
         with st.container(key="kartu_pengaturan"):
             st.markdown("**Nama aplikasi**")
-            nama_app = st.text_input("Nama aplikasi", KONFIG["aplikasi"].get("nama", ""), key="set_nama", label_visibility="collapsed")
+            nama_app = st.text_input(
+                "Nama aplikasi", KONFIG["aplikasi"].get("nama", ""), key="set_nama", label_visibility="collapsed"
+            )
             if st.button("Simpan nama", key="set_simpan"):
                 k = muat_konfig()
                 k["aplikasi"]["nama"] = nama_app.strip() or "Dashboard Penjualan"
@@ -2070,13 +2567,25 @@ def halaman_admin() -> None:
                 simpan_konfig(k)
                 st.session_state.pesan = "Dashboard demo ditambahkan."
                 st.rerun()
+            st.write("")
+            st.markdown("**Status Model AI (.pkl)**")
+            paket_ai, galat_ai = muat_model_ai()
+            if paket_ai is not None:
+                akurasi = paket_ai.get("accuracy")
+                ket_acc = f" (akurasi training {akurasi * 100:.1f}%)" if isinstance(akurasi, (int, float)) else ""
+                st.success(f"Model AI aktif dari berkas {paket_ai.get('_path', 'hydro_model.pkl')}{ket_acc}.")
+            else:
+                st.warning(f"Model AI belum aktif: {galat_ai}")
             st.caption(f"Konfigurasi tersimpan di {FILE_KONFIG.name} dalam folder {FOLDER.name}/ di samping app.py.")
 
     with t4:
         akun = baca_akun()
         if not akun:
-            st.markdown('<div class="kosong" style="padding:44px 20px"><div class="h">Belum ada akun tercatat</div>'
-                        "Akun muncul di sini setelah pengunjung masuk dengan Google.</div>", unsafe_allow_html=True)
+            st.markdown(
+                '<div class="kosong" style="padding:44px 20px"><div class="h">Belum ada akun tercatat</div>'
+                "Akun muncul di sini setelah pengunjung masuk dengan Google.</div>",
+                unsafe_allow_html=True,
+            )
         for n, (em, rec) in enumerate(sorted(akun.items(), key=lambda x: x[1].get("terakhir_masuk", ""), reverse=True)):
             with st.container(key=f"kartu_akun_{n}"):
                 c = st.columns([5, 1.4], vertical_alignment="center")
@@ -2093,15 +2602,27 @@ def halaman_admin() -> None:
                 if em == st.session_state.email_masuk:
                     c[1].caption("Akun kamu")
                 else:
-                    c[1].button("Buka blokir" if blok else "Blokir", key=f"blok_{n}", on_click=cb_blokir,
-                                args=(em, not blok), width="stretch")
+                    c[1].button(
+                        "Buka blokir" if blok else "Blokir",
+                        key=f"blok_{n}",
+                        on_click=cb_blokir,
+                        args=(em, not blok),
+                        width="stretch",
+                    )
 
 
 # ---------------------------------------------------------------------------
 # Alur utama
 # ---------------------------------------------------------------------------
-for _k, _v in {"admin_terbuka": False, "admin_ok": False, "akun_dicatat": None, "email_masuk": "",
-               "edit_id": None, "hapus_id": None, "tambah_n": 0}.items():
+for _k, _v in {
+    "admin_terbuka": False,
+    "admin_ok": False,
+    "akun_dicatat": None,
+    "email_masuk": "",
+    "edit_id": None,
+    "hapus_id": None,
+    "tambah_n": 0,
+}.items():
     st.session_state.setdefault(_k, _v)
 
 # Semua pengunjung wajib login Google dan tidak boleh diblokir
@@ -2137,8 +2658,13 @@ with st.sidebar:
             st.session_state["dash_terpilih"] = ids[0]
         peta = {d["id"]: d for d in aktif}
         st.markdown('<div class="sb-label">Dashboard</div>', unsafe_allow_html=True)
-        st.radio("Dashboard", ids, key="dash_terpilih", label_visibility="collapsed",
-                 format_func=lambda i: f'{peta[i].get("ikon", "")}  {peta[i]["nama"]}'.strip())
+        st.radio(
+            "Dashboard",
+            ids,
+            key="dash_terpilih",
+            label_visibility="collapsed",
+            format_func=lambda i: f'{peta[i].get("ikon", "")}  {peta[i]["nama"]}'.strip(),
+        )
         dash = peta[st.session_state["dash_terpilih"]]
         if dash.get("sumber") == "live":
             filt = filter_live(dash)
