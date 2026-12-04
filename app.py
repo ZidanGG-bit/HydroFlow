@@ -511,13 +511,15 @@ div[data-baseweb="tab-highlight"] { background-color:var(--aksen) !important; }
 .alarm.waspada { background:rgba(251,191,36,.12); border:1px solid rgba(251,191,36,.4); color:#FBBF24; }
 .alarm.ok { background:rgba(52,211,153,.10); border:1px solid rgba(52,211,153,.3); color:#5EE0A8; }
 
-/* --- Baris akun & menu pengaturan --- */
-.st-key-baris_akun .akun { margin-bottom:0; }
-.st-key-baris_akun [data-testid="stPopover"], .st-key-baris_akun [data-testid="stPopover"] > div { width:100%; }
+/* --- Baris akun & menu pengaturan (satu kotak) --- */
+.st-key-baris_akun { background:var(--panel); border:1px solid var(--garis); border-radius:12px; padding:8px 8px 8px 12px; }
+.st-key-baris_akun [data-testid="stHorizontalBlock"] { gap:.25rem; flex-wrap:nowrap; align-items:center; }
+.st-key-baris_akun .akun { background:none; border:none; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; padding:0; margin:0; border-radius:0; }
+.st-key-baris_akun [data-testid="stPopover"], .st-key-baris_akun [data-testid="stPopover"] > div { width:100%; display:flex; justify-content:flex-end; }
 .st-key-baris_akun [data-testid="stPopover"] button {
-  width:100%; height:58px; border-radius:12px; border:1px solid var(--garis2);
-  background:var(--panel); color:var(--tinta); font-size:20px; padding:0; }
-.st-key-baris_akun [data-testid="stPopover"] button:hover { border-color:var(--aksen); color:var(--aksen); }
+  width:38px; min-width:38px; height:38px; min-height:38px; border-radius:10px; border:none; box-shadow:none;
+  background:transparent; color:var(--muted); font-size:19px; padding:0; }
+.st-key-baris_akun [data-testid="stPopover"] button:hover { background:rgba(var(--aksen-rgb),.16); color:var(--aksen); }
 .st-key-baris_akun [data-testid="stPopover"] button svg,
 .st-key-baris_akun [data-testid="stPopover"] button [data-testid="stIconMaterial"] { display:none; }
 [data-testid="stPopoverBody"] { background:#152120; border:1px solid var(--garis2); border-radius:14px; min-width:290px; }
@@ -654,9 +656,12 @@ kbd { background:var(--kaca-kuat); border-color:var(--kaca-terang); }
 ::-webkit-scrollbar { width:10px; height:10px; }
 ::-webkit-scrollbar-thumb { background:rgba(255,255,255,.18); border-radius:10px; }
 
-.st-key-baris_akun [data-testid="stPopover"] button {
-  background:var(--kaca); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
-  border:1px solid var(--kaca-garis); box-shadow:var(--bayang); }
+.st-key-baris_akun {
+  background:linear-gradient(145deg, var(--kaca-kuat), var(--kaca));
+  backdrop-filter:blur(22px) saturate(180%); -webkit-backdrop-filter:blur(22px) saturate(180%);
+  border:1px solid var(--kaca-garis); box-shadow:var(--bayang); border-radius:16px; }
+.st-key-baris_akun [data-testid="stPopover"] button { background:transparent; border:none; box-shadow:none; backdrop-filter:none; }
+.st-key-baris_akun [data-testid="stPopover"] button:hover { background:rgba(255,255,255,.14); }
 [data-testid="stPopoverBody"] {
   background:rgba(18,30,29,.80); backdrop-filter:blur(28px) saturate(180%); -webkit-backdrop-filter:blur(28px) saturate(180%);
   border:1px solid var(--kaca-garis); border-radius:18px; box-shadow:0 18px 50px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.2); }
@@ -3436,7 +3441,7 @@ with st.sidebar:
     st.markdown('<div style="height:18px"></div>', unsafe_allow_html=True)
     nama_tampil = baca_akun().get(EMAIL, {}).get("nama_kustom") or NAMA
     with st.container(key="baris_akun"):
-        k_info, k_gear = st.columns([5, 1.3], vertical_alignment="center")
+        k_info, k_gear = st.columns([6, 1], vertical_alignment="center")
         k_info.markdown(
             f'<div class="akun"><div class="av">{esc((nama_tampil or EMAIL)[:1].upper())}</div>'
             f'<div class="info"><div class="n">{esc(nama_tampil)}</div><div class="e">{esc(EMAIL)}</div></div></div>',
