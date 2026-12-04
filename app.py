@@ -1,6 +1,7 @@
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from html import escape as esc
+from io import BytesIO
 import hmac
 import json
 import os
@@ -90,6 +91,9 @@ PALET = {
     "Amber": {"utama": "#D97706", "tua": "#B45309", "lembut": "#78350F", "sangat": "#451A03", "terang": "#FBBF24"},
     "Ungu": {"utama": "#7C3AED", "tua": "#6D28D9", "lembut": "#4C1D95", "sangat": "#2E1065", "terang": "#A78BFA"},
 }
+
+# Warna status bersama (dipakai grafik lama dan fitur baru)
+C_MERAH, C_KUNING, C_HIJAU = "#FF9D9D", "#FBBF24", "#5EE0A8"
 
 
 def rahasia(kunci: str):
@@ -285,12 +289,10 @@ def gerbang() -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 # Model AI Klasifikasi & Prediksi Grafik (.pkl)
 # ---------------------------------------------------------------------------
-@st.cache_resource(show_spinner=False)
-def muat_model_ai():
-    kandidat = [Path("hydro_model.pkl"), Path("Model_AI/hydro_model.pkl")]
+def _muat_pkl(kandidat: list[Path], nama_berkas: str):
     lokasi = next((p for p in kandidat if p.exists()), None)
     if lokasi is None:
-        return None, "File hydro_model.pkl belum ditemukan"
+        return None, f"File {nama_berkas} belum ditemukan"
     try:
         try:
             import joblib
@@ -305,6 +307,11 @@ def muat_model_ai():
         return {"model": obj, "_path": str(lokasi)}, None
     except Exception as e:  # noqa: BLE001
         return None, f"{type(e).__name__}: {e}"
+
+
+@st.cache_resource(show_spinner=False)
+def muat_model_ai():
+    return _muat_pkl([Path("hydro_model.pkl"), Path("Model_AI/hydro_model.pkl")], "hydro_model.pkl")
 
 
 def prediksi_ai(jarak) -> tuple[str, float | None]:
@@ -342,24 +349,7 @@ def prediksi_ai_seri(seri: pd.Series) -> list[str]:
 
 @st.cache_resource(show_spinner=False)
 def muat_model_forecast():
-    kandidat = [Path("hydro_forecast.pkl"), Path("Model_AI/hydro_forecast.pkl")]
-    lokasi = next((p for p in kandidat if p.exists()), None)
-    if lokasi is None:
-        return None, "File hydro_forecast.pkl belum ditemukan"
-    try:
-        try:
-            import joblib
-
-            obj = joblib.load(lokasi)
-        except Exception:  # noqa: BLE001
-            with open(lokasi, "rb") as f:
-                obj = pickle.load(f)
-        if isinstance(obj, dict):
-            obj["_path"] = str(lokasi)
-            return obj, None
-        return {"model": obj, "_path": str(lokasi)}, None
-    except Exception as e:  # noqa: BLE001
-        return None, f"{type(e).__name__}: {e}"
+    return _muat_pkl([Path("hydro_forecast.pkl"), Path("Model_AI/hydro_forecast.pkl")], "hydro_forecast.pkl")
 
 
 def prediksi_grafik_ai(
@@ -446,7 +436,9 @@ section[data-testid="stSidebar"] { background:#111B1A; border-right:1px solid va
 .pil.on { background:rgba(52,211,153,.14); border-color:rgba(52,211,153,.32); color:#5EE0A8; }
 .pil.off { background:rgba(248,113,113,.14); border-color:rgba(248,113,113,.32); color:#FF9D9D; }
 
-.kpi { position:relative; overflow:hidden; background:var(--panel); border:1px solid var(--garis); border-radius:14px; padding:16px 18px; }
+.kpi { position:relative; overflow:hidden; background:var(--panel); border:1px solid var(--garis); border-radius:14px; padding:16px 18px;
+       transition:transform .15s ease, border-color .15s ease; }
+.kpi:hover { transform:translateY(-2px); border-color:rgba(var(--aksen-rgb),.45); }
 .kpi.utama { background:linear-gradient(135deg,__UTAMA__,__TUA__); border-color:transparent; }
 .kpi .label { font-size:12.5px; font-weight:600; color:var(--muted); }
 .kpi.utama .label { color:rgba(255,255,255,.85); }
@@ -504,6 +496,20 @@ section[data-testid="stSidebar"] { background:#111B1A; border-right:1px solid va
 .status.blok { background:rgba(248,113,113,.14); color:#FF9D9D; }
 .kosong { text-align:center; padding:90px 20px; color:var(--muted); background:var(--panel); border:1px solid var(--garis); border-radius:14px; }
 .kosong .h { font-size:20px; font-weight:700; color:var(--tinta); margin-bottom:6px; }
+
+/* --- Tambahan tampilan --- */
+kbd { background:var(--isian); border:1px solid var(--garis2); border-bottom-width:2px; border-radius:6px; padding:1px 6px; font-size:11.5px; color:var(--tinta); }
+button[data-baseweb="tab"] { font-weight:600; }
+button[data-baseweb="tab"][aria-selected="true"] { color:var(--aksen) !important; }
+div[data-baseweb="tab-highlight"] { background-color:var(--aksen) !important; }
+[data-testid="stDownloadButton"] button { border-radius:10px; border:1px solid var(--garis2); background:var(--isian); color:var(--tinta); }
+[data-testid="stDownloadButton"] button:hover { border-color:var(--aksen); color:var(--aksen); }
+.insight { display:flex; gap:10px; align-items:flex-start; background:var(--isian); border:1px solid var(--garis);
+           border-left:3px solid var(--aksen); border-radius:10px; padding:10px 14px; margin-bottom:8px; font-size:13.5px; color:var(--tinta); }
+.alarm { border-radius:12px; padding:12px 16px; margin-bottom:12px; font-weight:700; font-size:14px; }
+.alarm.bahaya { background:rgba(248,113,113,.14); border:1px solid rgba(248,113,113,.4); color:#FF9D9D; }
+.alarm.waspada { background:rgba(251,191,36,.12); border:1px solid rgba(251,191,36,.4); color:#FBBF24; }
+.alarm.ok { background:rgba(52,211,153,.10); border:1px solid rgba(52,211,153,.3); color:#5EE0A8; }
 </style>
 """
 
@@ -1124,6 +1130,361 @@ def render_dashboard(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
     else:
         isi_ringkasan()
 
+    # Fitur baru: analitik lanjutan
+    render_tambahan_bisnis(did, now, prev, h_nilai, lbl, jenis, pal)
+
+
+# ---------------------------------------------------------------------------
+# FITUR BARU: Analitik lanjutan (bisnis & IoT)
+# ---------------------------------------------------------------------------
+def deteksi_anomali(seri: pd.Series, z: float = 2.5, jendela: int = 14) -> pd.Series:
+    """Anomali = nilai yang menyimpang lebih dari z simpangan baku dari rata-rata bergerak."""
+    s = pd.Series(seri, dtype=float)
+    mn = max(3, jendela // 3)
+    rata = s.rolling(jendela, min_periods=mn).mean()
+    sd = s.rolling(jendela, min_periods=mn).std().replace(0, np.nan)
+    return ((s - rata).abs() / sd > z).fillna(False)
+
+
+def ke_excel(lembar: dict) -> bytes:
+    buf = BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+        for nama, frame in lembar.items():
+            frame.to_excel(w, sheet_name=nama[:31], index=False)
+    return buf.getvalue()
+
+
+def tombol_excel(label: str, lembar: dict, nama_file: str, key: str) -> None:
+    try:
+        data = ke_excel(lembar)
+    except Exception:  # noqa: BLE001
+        st.caption("Ekspor Excel butuh paket openpyxl di requirements.txt.")
+        return
+    st.download_button(
+        label,
+        data=data,
+        file_name=nama_file,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key=key,
+    )
+
+
+def insight_bisnis(now: pd.DataFrame, prev: pd.DataFrame, h_nilai: pd.Series, lbl: dict) -> list[str]:
+    out = []
+    n_now = now["nilai"].sum()
+    n_prev = prev["nilai"].sum() if len(prev) else 0
+    if n_prev:
+        dlt = (n_now - n_prev) / n_prev * 100
+        out.append(f"{lbl['nilai']} {'naik' if dlt >= 0 else 'turun'} {abs(dlt):.1f}% dibanding periode sebelumnya.")
+    top = now.groupby("dim1")["nilai"].sum().sort_values(ascending=False)
+    if len(top) > 1:
+        out.append(
+            f"{lbl['dim1']} terbaik adalah {top.index[0]} ({top.iloc[0] / top.sum() * 100:.0f}% dari total), "
+            f"terendah {top.index[-1]}."
+        )
+    dow = h_nilai.groupby(h_nilai.index.dayofweek).mean()
+    if len(dow) >= 3:
+        out.append(f"Hari paling kuat: {HARI[int(dow.idxmax())]}, paling lemah: {HARI[int(dow.idxmin())]}.")
+    if len(h_nilai) >= 14:
+        a, b = h_nilai.tail(7).mean(), h_nilai.iloc[-14:-7].mean()
+        if b:
+            out.append(
+                f"Rata-rata 7 hari terakhir {'lebih tinggi' if a >= b else 'lebih rendah'} "
+                f"{abs(a - b) / b * 100:.1f}% dari 7 hari sebelumnya."
+            )
+    n_an = int(deteksi_anomali(h_nilai).sum())
+    out.append(
+        f"Terdeteksi {n_an} hari dengan lonjakan atau penurunan tidak wajar." if n_an else "Tidak ada hari anomali pada periode ini."
+    )
+    return out
+
+
+def g_pareto(seri: pd.Series, pal: dict) -> go.Figure:
+    s = seri.sort_values(ascending=False).head(12)
+    kum = s.cumsum() / seri.sum() * 100
+    fig = go.Figure()
+    fig.add_bar(
+        x=s.index, y=s.values, name="Nilai", marker_color=rgba(pal["terang"], 0.7),
+        hovertemplate="%{x}: %{y:,.0f}<extra></extra>",
+    )
+    fig.add_scatter(
+        x=s.index, y=kum.values, name="Kumulatif %", yaxis="y2", mode="lines+markers",
+        line=dict(color=C_KUNING, width=2.5), hovertemplate="%{y:.0f}%<extra>Kumulatif</extra>",
+    )
+    fig.add_hline(
+        y=80, yref="y2", line=dict(color="#7F918D", dash="dash", width=1.2),
+        annotation_text="80%", annotation_position="top left",
+    )
+    fig.update_layout(yaxis2=dict(overlaying="y", side="right", range=[0, 105], ticksuffix="%", showgrid=False))
+    fig.update_yaxes(visible=False)
+    return tata(fig, 320)
+
+
+def g_prakiraan(h: pd.Series, pal: dict, hari_depan: int) -> go.Figure:
+    """Prakiraan = tren linear 28 hari terakhir dikali faktor musiman hari dalam seminggu."""
+    dasar = h.tail(28)
+    x = np.arange(len(dasar), dtype=float)
+    pj = h.rolling(7, min_periods=1).mean().tail(28).to_numpy()
+    slope, intercept = np.polyfit(x, pj, 1) if len(dasar) >= 3 else (0.0, float(dasar.mean()))
+    rata = dasar.mean() or 1.0
+    faktor = (dasar.groupby(dasar.index.dayofweek).mean() / rata).reindex(range(7)).fillna(1.0)
+    idx = pd.date_range(h.index[-1] + pd.Timedelta(days=1), periods=hari_depan)
+    nilai = np.array(
+        [max(0.0, (slope * (len(dasar) + i) + intercept) * faktor[t.dayofweek]) for i, t in enumerate(idx)]
+    )
+    sd = float(np.std(dasar.to_numpy() - pj)) if len(dasar) > 3 else 0.0
+    fig = go.Figure()
+    fig.add_scatter(x=h.index, y=h.values, name="Aktual", mode="lines", line=dict(color=pal["terang"], width=2.4))
+    fig.add_scatter(x=idx, y=np.maximum(nilai + sd, 0), mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip")
+    fig.add_scatter(
+        x=idx, y=np.maximum(nilai - sd, 0), mode="lines", line=dict(width=0), fill="tonexty",
+        fillcolor=rgba(C_KUNING, 0.14), name="Rentang", hoverinfo="skip",
+    )
+    fig.add_scatter(
+        x=idx, y=nilai, name="Prakiraan", mode="lines+markers",
+        line=dict(color=C_KUNING, width=2.6, dash="dot"), marker=dict(size=5, color=C_KUNING),
+    )
+    fig.update_layout(hovermode="x unified")
+    return tata(fig, 320)
+
+
+def g_anomali_harian(h: pd.Series, pal: dict) -> go.Figure:
+    m = deteksi_anomali(h)
+    fig = go.Figure()
+    fig.add_scatter(x=h.index, y=h.values, name="Harian", mode="lines", line=dict(color=pal["terang"], width=2.2))
+    if m.any():
+        fig.add_scatter(
+            x=h.index[m], y=h[m].values, name="Anomali", mode="markers",
+            marker=dict(size=11, color=C_MERAH, symbol="diamond", line=dict(color="#162220", width=1)),
+        )
+    fig.update_layout(hovermode="x unified")
+    return tata(fig, 300)
+
+
+def g_pertumbuhan(h: pd.Series) -> go.Figure:
+    mingguan = h.resample("W").sum()
+    if len(mingguan) > 2 and h.index[-1].dayofweek != 6:
+        mingguan = mingguan.iloc[:-1]  # minggu terakhir belum lengkap
+    g = mingguan.replace(0, np.nan).pct_change().mul(100).dropna()
+    fig = go.Figure(
+        go.Bar(
+            x=g.index, y=g.values, marker_color=[C_HIJAU if v >= 0 else C_MERAH for v in g.values],
+            hovertemplate="%{y:.1f}%<extra>Pertumbuhan mingguan</extra>",
+        )
+    )
+    fig.update_yaxes(ticksuffix="%")
+    return tata(fig, 300)
+
+
+def g_heatmap_hari_minggu(h: pd.Series, pal: dict) -> go.Figure:
+    frame = h.to_frame("v")
+    frame["minggu"] = frame.index.to_period("W").start_time
+    mat = frame.pivot_table(index=frame.index.dayofweek, columns="minggu", values="v", aggfunc="sum").reindex(range(7))
+    fig = go.Figure(
+        go.Heatmap(
+            z=mat.values,
+            x=[f"{t.day} {BULAN[t.month - 1]}" for t in mat.columns],
+            y=HARI,
+            colorscale=[[0, "#1A2B29"], [1, pal["utama"]]],
+            showscale=False, xgap=2, ygap=2,
+            hovertemplate="%{y}, minggu %{x}<br>%{z:,.0f}<extra></extra>",
+        )
+    )
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    return tata(fig, 280)
+
+
+def render_tambahan_bisnis(did: str, now: pd.DataFrame, prev: pd.DataFrame, h_nilai: pd.Series, lbl: dict, jenis: str, pal: dict) -> None:
+    st.write("")
+    st.markdown(
+        '<div class="judul-kartu">Analitik lanjutan</div>'
+        '<div class="sub-kartu">Insight otomatis, prakiraan, anomali, Pareto, dan target</div>',
+        unsafe_allow_html=True,
+    )
+    t1, t2, t3, t4 = st.tabs(["Insight otomatis", "Prakiraan", "Anomali & pertumbuhan", "Pareto & target"])
+
+    with t1:
+        for kalimat in insight_bisnis(now, prev, h_nilai, lbl):
+            st.markdown(f'<div class="insight">{esc(kalimat)}</div>', unsafe_allow_html=True)
+        kartu_grafik(did, "x_hm", "Peta panas hari x minggu", "Total per hari di tiap minggu", g_heatmap_hari_minggu(h_nilai, pal))
+
+    with t2:
+        if len(h_nilai) >= 7:
+            hd = st.slider("Horizon prakiraan (hari)", 7, 60, 14, key=f"x_horizon_{did}")
+            kartu_grafik(
+                did, "x_fc", f"Prakiraan {lbl['nilai'].lower()} {hd} hari ke depan",
+                "Tren linear dikali pola hari dalam seminggu; area kuning adalah rentang kemungkinan",
+                g_prakiraan(h_nilai, pal, hd),
+            )
+        else:
+            st.info("Butuh minimal 7 hari data untuk prakiraan.")
+
+    with t3:
+        a, b = st.columns(2)
+        with a:
+            kartu_grafik(did, "x_an", "Deteksi anomali harian", "Titik merah menyimpang jauh dari pola 14 hari", g_anomali_harian(h_nilai, pal))
+        with b:
+            kartu_grafik(did, "x_gr", "Pertumbuhan mingguan", "Perubahan dibanding minggu sebelumnya", g_pertumbuhan(h_nilai))
+
+    with t4:
+        kartu_grafik(
+            did, "x_par", f"Pareto {lbl['dim1'].lower()}", "Batang adalah nilai, garis kuning adalah kumulatif",
+            g_pareto(now.groupby("dim1")["nilai"].sum(), pal),
+        )
+        total = float(now["nilai"].sum())
+        default = float(round(total * 1.1, -3)) or 1.0
+        target = st.number_input(
+            f"Target {lbl['nilai'].lower()} periode ini", min_value=0.0, value=default,
+            step=max(1.0, float(round(default / 20))), key=f"x_target_{did}",
+        )
+        if target > 0:
+            pct = total / target * 100
+            st.progress(min(pct / 100, 1.0), text=f"{fmt(total, jenis)} dari {fmt(target, jenis)} ({pct:.0f}%)")
+        tombol_excel(
+            "Unduh laporan Excel",
+            {
+                "Data": now.assign(tanggal=now["tanggal"].dt.date),
+                "Per dimensi 1": now.groupby("dim1", as_index=False)["nilai"].sum().sort_values("nilai", ascending=False),
+                "Harian": h_nilai.rename("nilai").rename_axis("tanggal").reset_index(),
+            },
+            f"laporan_{did}.xlsx",
+            f"x_xlsx_{did}",
+        )
+
+
+def statistik_sensor(seri: pd.Series, ambang: float) -> dict:
+    s = seri.dropna()
+    if s.empty:
+        return {}
+    di_bawah = s < ambang
+    return {
+        "Minimum": f"{s.min():.1f} cm",
+        "Maksimum": f"{s.max():.1f} cm",
+        "Rata-rata": f"{s.mean():.1f} cm",
+        "Simpangan baku": f"{s.std():.1f} cm" if len(s) > 1 else "-",
+        "Di bawah ambang": f"{di_bawah.mean() * 100:.0f}% waktu",
+        "Pelanggaran ambang": f"{int((di_bawah & ~di_bawah.shift(1, fill_value=False)).sum())} kali",
+    }
+
+
+def peristiwa(df: pd.DataFrame, kolom: str, ambang: float, kolom_status: str | None = None) -> pd.DataFrame:
+    """Log kejadian: jarak menembus ambang dan perubahan status."""
+    baris = []
+    s = df[["waktu", kolom]].dropna()
+    if len(s) > 1:
+        di_bawah = s[kolom] < ambang
+        ubah = (di_bawah != di_bawah.shift(1)).fillna(False)
+        for _, r in s[ubah].iterrows():
+            masuk = r[kolom] < ambang
+            baris.append((r["waktu"], "Jarak melewati ambang" if masuk else "Jarak kembali aman", f"{r[kolom]:.1f} cm"))
+    if kolom_status and kolom_status in df.columns:
+        st_ = df[["waktu", kolom_status]].dropna()
+        for _, r in st_[st_[kolom_status] != st_[kolom_status].shift(1)].iloc[1:].iterrows():
+            baris.append((r["waktu"], "Status berubah", str(r[kolom_status])))
+    out = pd.DataFrame(baris, columns=["waktu", "kejadian", "detail"]).sort_values("waktu", ascending=False)
+    out["waktu"] = out["waktu"].dt.strftime("%d/%m %H:%M:%S")
+    return out.head(50)
+
+
+def g_anomali_sensor(df: pd.DataFrame, kolom: str, pal: dict) -> go.Figure:
+    s = df[kolom].astype(float)
+    m = deteksi_anomali(s, z=3.0, jendela=20)
+    fig = go.Figure()
+    fig.add_scatter(x=df["waktu"], y=s, name="Jarak", mode="lines", line=dict(color=pal["terang"], width=2.2), connectgaps=False)
+    if m.any():
+        fig.add_scatter(x=df["waktu"][m], y=s[m], name="Anomali", mode="markers", marker=dict(size=10, color=C_MERAH, symbol="x"))
+    fig.update_yaxes(ticksuffix=" cm", rangemode="tozero")
+    fig.update_xaxes(tickformat="%H:%M")
+    fig.update_layout(hovermode="x unified")
+    return tata(fig, 300)
+
+
+def g_selisih(df: pd.DataFrame, pal: dict) -> go.Figure:
+    dlt = (df["sensor1"] - df["sensor2"]).astype(float)
+    fig = go.Figure()
+    fig.add_scatter(
+        x=df["waktu"], y=dlt, name="Selisih S1 - S2", mode="lines", fill="tozeroy",
+        fillcolor=rgba(pal["terang"], 0.15), line=dict(color=pal["terang"], width=2),
+    )
+    fig.update_yaxes(ticksuffix=" cm")
+    fig.update_xaxes(tickformat="%H:%M")
+    return tata(fig, 300)
+
+
+def g_laju(df: pd.DataFrame, kolom: str) -> go.Figure:
+    """Laju perubahan jarak (cm per detik); negatif berarti mendekat."""
+    s = df[["waktu", kolom]].dropna()
+    dt = s["waktu"].diff().dt.total_seconds().replace(0, np.nan)
+    v = (s[kolom].diff() / dt).rolling(5, min_periods=1).mean()
+    warna = [C_HIJAU if (x if pd.notna(x) else 0) >= 0 else C_MERAH for x in v]
+    fig = go.Figure(go.Bar(x=s["waktu"], y=v, marker_color=warna, hovertemplate="%{y:.2f} cm/detik<extra></extra>"))
+    fig.update_yaxes(ticksuffix=" cm/s")
+    fig.update_xaxes(tickformat="%H:%M")
+    return tata(fig, 300)
+
+
+def g_jam_rawan(df: pd.DataFrame, kolom: str, ambang: float, pal: dict) -> go.Figure:
+    s = df[["waktu", kolom]].dropna()
+    s = s.assign(jam=s["waktu"].dt.hour)
+    p = s[s[kolom] < ambang].groupby("jam").size().reindex(range(24), fill_value=0)
+    fig = go.Figure(
+        go.Bar(
+            x=[f"{j:02d}" for j in range(24)], y=p.values,
+            marker_color=[C_MERAH if (v == p.max() and v > 0) else rgba(pal["terang"], 0.5) for v in p.values],
+            hovertemplate="Jam %{x}: %{y} pembacaan<extra></extra>",
+        )
+    )
+    fig.update_yaxes(visible=False)
+    return tata(fig, 300)
+
+
+def banner_alarm(jarak, ambang: float, status_ai: str | None = None) -> None:
+    """Pita peringatan di atas halaman live."""
+    if jarak is None or pd.isna(jarak):
+        return
+    if jarak < ambang * 0.4:
+        pesan, kelas = f"BAHAYA: jarak {jarak:.1f} cm sangat dekat (batas kritis {ambang * 0.4:.0f} cm).", "bahaya"
+    elif jarak < ambang:
+        pesan, kelas = f"Hati-hati: jarak {jarak:.1f} cm sudah di bawah ambang {ambang:.0f} cm.", "waspada"
+    else:
+        pesan, kelas = f"Kondisi normal: jarak {jarak:.1f} cm di atas ambang {ambang:.0f} cm.", "ok"
+    if status_ai == "BAHAYA" and kelas != "bahaya":
+        pesan, kelas = pesan + " Model AI memprediksi BAHAYA.", "bahaya"
+    st.markdown(f'<div class="alarm {kelas}">{esc(pesan)}</div>', unsafe_allow_html=True)
+
+
+def blok_analitik_sensor(did: str, df: pd.DataFrame, kolom: str, ambang: float, pal: dict, awalan: str, kolom_status: str | None = None) -> None:
+    stat = statistik_sensor(df[kolom], ambang)
+    if stat:
+        st.markdown(
+            '<div class="strip">' + "".join(butir_sorot(k, v, "") for k, v in stat.items()) + "</div>",
+            unsafe_allow_html=True,
+        )
+    st.write("")
+    a, b = st.columns(2)
+    with a:
+        kartu_grafik(did, f"{awalan}_an", "Deteksi anomali sensor", "Tanda X merah adalah pembacaan tidak wajar", g_anomali_sensor(df, kolom, pal))
+    with b:
+        kartu_grafik(did, f"{awalan}_laju", "Laju perubahan jarak", "Merah berarti mendekat, hijau berarti menjauh", g_laju(df, kolom))
+    c, e = st.columns(2)
+    with c:
+        if "sensor2" in df.columns and df["sensor2"].notna().any():
+            kartu_grafik(did, f"{awalan}_sel", "Selisih dua sensor", "Sensor 1 dikurangi sensor 2", g_selisih(df, pal))
+        else:
+            kartu_grafik(did, f"{awalan}_jam", "Pelanggaran ambang per jam", "Jam paling rawan berwarna merah", g_jam_rawan(df, kolom, ambang, pal))
+    with e:
+        with st.container(key=f"kartu_{did}_{awalan}_ev"):
+            st.markdown(
+                '<div class="judul-kartu">Log kejadian</div>'
+                '<div class="sub-kartu">Pelanggaran ambang dan perubahan status</div>',
+                unsafe_allow_html=True,
+            )
+            ev = peristiwa(df, kolom, ambang, kolom_status)
+            if ev.empty:
+                st.caption("Belum ada kejadian pada rentang ini.")
+            else:
+                st.dataframe(ev, hide_index=True, width="stretch", height=240)
+
 
 # ---------------------------------------------------------------------------
 # Grafik Visualisasi IoT (Garis, Garis+Titik, Area, Batang, Tren Halus, Gauge, Donut, Histogram)
@@ -1145,6 +1506,7 @@ def g_sensor_utama(
     fig = go.Figure()
     x_val = df[kolom_waktu]
     y_val = df[kolom_1]
+    pakai_s2 = ada_s2 and kolom_2 and kolom_2 in df.columns
 
     if tipe_grafik == "Batang":
         fig.add_bar(
@@ -1154,7 +1516,7 @@ def g_sensor_utama(
             marker_color=rgba(pal["terang"], 0.72),
             hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
         )
-        if ada_s2 and kolom_2 and kolom_2 in df.columns:
+        if pakai_s2:
             fig.add_bar(
                 x=x_val,
                 y=df[kolom_2],
@@ -1174,7 +1536,7 @@ def g_sensor_utama(
             line=dict(color=pal["terang"], width=2.5),
             hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
         )
-        if ada_s2 and kolom_2 and kolom_2 in df.columns:
+        if pakai_s2:
             fig.add_scatter(
                 x=x_val,
                 y=df[kolom_2],
@@ -1197,7 +1559,7 @@ def g_sensor_utama(
             marker=dict(size=5, color=pal["terang"]),
             hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
         )
-        if ada_s2 and kolom_2 and kolom_2 in df.columns:
+        if pakai_s2:
             fig.add_scatter(
                 x=x_val,
                 y=df[kolom_2],
@@ -1237,7 +1599,7 @@ def g_sensor_utama(
             line=dict(color=pal["terang"], width=2.5),
             hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
         )
-        if ada_s2 and kolom_2 and kolom_2 in df.columns:
+        if pakai_s2:
             fig.add_scatter(
                 x=x_val,
                 y=df[kolom_2],
@@ -1297,19 +1659,20 @@ def g_sensor_utama(
     return tata(fig, 330)
 
 
+WARNA_STATUS = {
+    "AMAN": "#5EE0A8",
+    "HATI-HATI": "#FBBF24",
+    "BAHAYA": "#FF9D9D",
+    "DI LUAR JANGKAUAN": "#93A5A1",
+}
+
+
 def g_distribusi_status_bar(seri_status: pd.Series, pal: dict) -> go.Figure:
     urutan = ["AMAN", "HATI-HATI", "BAHAYA", "DI LUAR JANGKAUAN"]
     hitung = seri_status.value_counts()
     idx_urut = [k for k in urutan if k in hitung.index] + [k for k in hitung.index if k not in urutan]
     hitung = hitung.reindex(idx_urut).dropna()
-
-    warna_map = {
-        "AMAN": "#5EE0A8",
-        "HATI-HATI": "#FBBF24",
-        "BAHAYA": "#FF9D9D",
-        "DI LUAR JANGKAUAN": "#93A5A1",
-    }
-    colors = [warna_map.get(str(k).upper(), pal["terang"]) for k in hitung.index]
+    colors = [WARNA_STATUS.get(str(k).upper(), pal["terang"]) for k in hitung.index]
 
     fig = go.Figure(
         go.Bar(
@@ -1328,13 +1691,7 @@ def g_distribusi_status_bar(seri_status: pd.Series, pal: dict) -> go.Figure:
 
 def g_donut_status(seri_status: pd.Series, pal: dict) -> go.Figure:
     hitung = seri_status.value_counts()
-    warna_map = {
-        "AMAN": "#5EE0A8",
-        "HATI-HATI": "#FBBF24",
-        "BAHAYA": "#FF9D9D",
-        "DI LUAR JANGKAUAN": "#93A5A1",
-    }
-    colors = [warna_map.get(str(k).upper(), pal["terang"]) for k in hitung.index]
+    colors = [WARNA_STATUS.get(str(k).upper(), pal["terang"]) for k in hitung.index]
     fig = go.Figure(
         go.Pie(
             labels=list(hitung.index),
@@ -1396,7 +1753,9 @@ def g_gauge_jarak(nilai: float | None, ambang: float, pal: dict) -> go.Figure:
         )
     )
     return tata(fig, 300)
-  # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
 # Koneksi MQTT Live ESP32
 # ---------------------------------------------------------------------------
 class HubMqtt:
@@ -1728,6 +2087,11 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
         ada_relay = df["relay"].notna().any()
         grafik = ringkas_live(df, menit)
 
+        # Fitur baru: banner alarm
+        if online:
+            s1_now = kead.get("sensor1", np.nan)
+            banner_alarm(s1_now, ambang, prediksi_ai(s1_now)[0])
+
         def cm(x) -> str:
             return "-" if x is None or pd.isna(x) else f"{x:.1f} cm"
 
@@ -1798,7 +2162,7 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
         st.write("")
         seri_ai_all = pd.Series(prediksi_ai_seri(df["sensor1"].fillna(df["sensor2"])))
 
-        # Baris 1: Grafik Jarak (Garis / Garis+Titik / Area / Batang / Tren Halus) + Grafik Batang Status
+        # Baris 1: Grafik Jarak + Grafik Batang Status
         a, b = st.columns([2, 1])
         with a:
             sub_jarak = (
@@ -1891,6 +2255,11 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 data_tabel["Prediksi AI"] = prediksi_ai_seri(baru["sensor1"].fillna(baru["sensor2"]))
                 tabel = pd.DataFrame(data_tabel)
                 st.dataframe(tabel, hide_index=True, width="stretch", height=262)
+
+        # Fitur baru: analitik sensor lanjutan + ekspor Excel
+        st.markdown('<div class="judul-kartu">Analitik sensor lanjutan</div>', unsafe_allow_html=True)
+        blok_analitik_sensor(did, df, "sensor1", ambang, pal, "xl", kolom_status="status_teks")
+        tombol_excel("Unduh data live (Excel)", {"Live": df}, f"live_{did}.xlsx", f"x_live_xlsx_{did}")
 
     st.fragment(run_every=int(cfg["refresh"]))(isi)()
 
@@ -2137,6 +2506,20 @@ def render_log(d: dict, df: pd.DataFrame, f: dict, pal: dict) -> None:
                 }
             )
             st.dataframe(tabel, hide_index=True, width="stretch", height=262)
+
+    # Fitur baru: analitik sensor lanjutan + ekspor Excel
+    st.write("")
+    st.markdown('<div class="judul-kartu">Analitik sensor lanjutan</div>', unsafe_allow_html=True)
+    blok_analitik_sensor(
+        did,
+        now.rename(columns={"jarak": "sensor1"}).assign(status_teks=now["status"]),
+        "sensor1",
+        ambang_utama,
+        pal,
+        "xg",
+        kolom_status="status_teks",
+    )
+    tombol_excel("Unduh data terfilter (Excel)", {"Log": now}, f"log_{did}.xlsx", f"x_log_xlsx_{did}")
 
     st.download_button(
         "Unduh data terfilter (CSV)",
