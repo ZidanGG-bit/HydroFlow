@@ -236,7 +236,7 @@ def boleh_admin(email: str) -> bool:
 
 
 def keluar() -> None:
-    for k in ("admin_terbuka", "admin_ok", "akun_dicatat", "tamu_email"):
+    for k in ("admin_terbuka", "admin_ok", "akun_dicatat", "tamu_email", "pref_dimuat"):
         st.session_state.pop(k, None)
     if hasattr(st, "logout"):
         try:
@@ -249,6 +249,7 @@ def gerbang() -> tuple[str, str]:
     user = getattr(st, "user", None)
     if user is not None and hasattr(user, "is_logged_in"):
         if not user.is_logged_in:
+            suntik_css(PALET["Teal"], st.session_state.get("gaya_tema", "Original"))
             _, tengah, _ = st.columns([1, 1.2, 1])
             with tengah:
                 st.write("")
@@ -274,6 +275,7 @@ def gerbang() -> tuple[str, str]:
 
     rec = baca_akun().get(email, {})
     if rec.get("diblokir"):
+        suntik_css(PALET["Teal"], st.session_state.get("gaya_tema", "Original"))
         st.error(f"Akun {email} diblokir ({rec.get('alasan', 'akses ditolak')}). Hubungi administrator.")
         if st.button("Keluar akun"):
             keluar()
@@ -522,7 +524,7 @@ div[data-baseweb="tab-highlight"] { background-color:var(--aksen) !important; }
 .st-key-baris_akun [data-testid="stPopover"] button:hover { background:rgba(var(--aksen-rgb),.16); color:var(--aksen); }
 .st-key-baris_akun [data-testid="stPopover"] button svg,
 .st-key-baris_akun [data-testid="stPopover"] button [data-testid="stIconMaterial"] { display:none; }
-[data-testid="stPopoverBody"] { background:#152120; border:1px solid var(--garis2); border-radius:14px; min-width:290px; }
+[data-testid="stPopoverBody"] { background:#152120; border:1px solid var(--garis2); border-radius:14px; min-width:340px; }
 .menu-judul { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.6px; color:var(--muted); margin:2px 0 6px; }
 .menu-info { font-size:12.5px; color:var(--muted); margin-bottom:8px; line-height:1.5; }
 .menu-bahaya { font-size:12.5px; color:#FF9D9D; margin-bottom:8px; line-height:1.5; }
@@ -568,7 +570,34 @@ HOTKEY_JS = """
 """
 
 
-GAYA_TEMA = ["Original", "Liquid Glass"]
+GAYA_TEMA = ["Original", "Liquid Glass", "Aurora", "Senja", "Neon", "AMOLED"]
+GAYA_INFO = {
+    "Original": "Tampilan standar: panel solid, tenang, dan hemat tenaga.",
+    "Liquid Glass": "Panel kaca buram dengan kilau lembut di atas latar bergradasi.",
+    "Aurora": "Kaca buram dengan latar aurora yang bergerak pelan.",
+    "Senja": "Kaca buram dengan nuansa hangat jingga, merah muda, dan ungu.",
+    "Neon": "Tepi menyala dan bayangan bercahaya bergaya malam kota.",
+    "AMOLED": "Hitam pekat dengan garis tipis, hemat baterai di layar OLED.",
+}
+REFRESH_PREF = {"Ikuti dashboard": None, "1 detik": 1, "2 detik": 2, "5 detik": 5, "10 detik": 10, "30 detik": 30}
+PREF_BAWAAN = {
+    "gaya_tema": KONFIG["aplikasi"].get("gaya") if KONFIG["aplikasi"].get("gaya") in GAYA_TEMA else "Original",
+    "pref_aksen": "Ikuti dashboard",
+    "pref_font": "Normal",
+    "pref_padat": "Nyaman",
+    "pref_animasi": False,
+    "pref_suara": False,
+    "pref_dash_awal": "",
+    "pref_refresh": "Ikuti dashboard",
+}
+PREF_KUNCI = tuple(PREF_BAWAAN)
+PREF_PILIHAN = {
+    "gaya_tema": GAYA_TEMA,
+    "pref_aksen": ["Ikuti dashboard", *PALET],
+    "pref_font": ["Kecil", "Normal", "Besar"],
+    "pref_padat": ["Nyaman", "Ringkas"],
+    "pref_refresh": list(REFRESH_PREF),
+}
 
 CSS_GLASS = """
 <style>
@@ -669,10 +698,131 @@ kbd { background:var(--kaca-kuat); border-color:var(--kaca-terang); }
 """
 
 
+CSS_AURORA = """
+<style>
+/* ===== Aurora: latar bergerak di atas kaca ===== */
+.stApp {
+  background:
+    radial-gradient(700px 500px at 20% 20%, __TERANG__40, transparent 60%),
+    radial-gradient(800px 560px at 80% 25%, #7C3AED47, transparent 60%),
+    radial-gradient(800px 560px at 50% 95%, #22D3EE3A, transparent 60%),
+    linear-gradient(160deg, #050E16 0%, #0A1B28 50%, #0E0F26 100%);
+  background-size:150% 150%, 150% 150%, 150% 150%, 100% 100%;
+  background-attachment:fixed;
+  animation:aurora-gerak 28s ease-in-out infinite alternate;
+}
+@keyframes aurora-gerak {
+  0%   { background-position:0% 0%, 100% 0%, 50% 100%, 0 0; }
+  100% { background-position:100% 100%, 0% 100%, 50% 0%, 0 0; }
+}
+</style>
+"""
+
+CSS_SENJA = """
+<style>
+/* ===== Senja: kaca dengan latar hangat ===== */
+.stApp {
+  background:
+    radial-gradient(900px 600px at 12% 0%, #FB923C66, transparent 60%),
+    radial-gradient(800px 600px at 92% 14%, #F43F5E55, transparent 62%),
+    radial-gradient(900px 700px at 60% 100%, #7C3AED55, transparent 60%),
+    linear-gradient(160deg, #150A12 0%, #1B0E17 55%, #0E0A18 100%);
+  background-attachment:fixed;
+}
+section[data-testid="stSidebar"] { background:linear-gradient(180deg, rgba(255,200,170,.08), rgba(255,255,255,.03)); }
+</style>
+"""
+
+CSS_NEON = """
+<style>
+/* ===== Neon: tepi menyala ===== */
+:root {
+  --bg:#07040F; --panel:#0E0A1D; --isian:#150F2A; --garis:rgba(var(--aksen-rgb),.28); --garis2:rgba(var(--aksen-rgb),.45);
+  --tinta:#EDE7FF; --muted:#9B8FC4; --neon:rgba(var(--aksen-rgb),.55);
+}
+.stApp {
+  background:
+    radial-gradient(800px 520px at 8% -4%, #FF2BD64D, transparent 60%),
+    radial-gradient(800px 520px at 100% 18%, rgba(var(--aksen-rgb),.28), transparent 62%),
+    #07040F;
+  background-attachment:fixed;
+}
+section[data-testid="stSidebar"] { background:#0A0618; border-right:1px solid var(--garis2); box-shadow:0 0 30px rgba(var(--aksen-rgb),.12); }
+.brand .logo { box-shadow:0 0 18px var(--neon); }
+.brand .nama, .kepala .judul, .adm-bar .t { text-shadow:0 0 14px rgba(var(--aksen-rgb),.45); }
+[class*="st-key-kartu_"], .kpi, .butir, .akun, .adm-bar, .sb-info, .kosong, .insight, .st-key-baris_akun {
+  background:linear-gradient(145deg, #130C26, #0C0818);
+  border:1px solid var(--garis2);
+  box-shadow:0 0 0 1px rgba(255,43,214,.07), 0 0 22px rgba(var(--aksen-rgb),.14), inset 0 0 20px rgba(255,43,214,.05);
+}
+.st-key-baris_akun .akun { background:none; border:none; box-shadow:none; }
+.kpi:hover { border-color:var(--aksen); box-shadow:0 0 28px var(--neon), inset 0 0 20px rgba(255,43,214,.08); }
+.kpi.utama { background:linear-gradient(135deg, #FF2BD6, #7C3AED 55%, __UTAMA__); border:1px solid rgba(255,255,255,.4); box-shadow:0 0 30px rgba(255,43,214,.45); }
+.pil { border-color:var(--garis2); }
+.pil.aksen { box-shadow:0 0 12px rgba(var(--aksen-rgb),.3); }
+[data-baseweb="select"] > div, [data-baseweb="input"] > div { border-color:var(--garis2) !important; }
+[data-baseweb="menu"], [data-baseweb="calendar"] { background:#120B24 !important; border:1px solid var(--garis2); }
+[data-baseweb="menu"] li:hover { background:#1E1340 !important; }
+.stButton > button[kind="primary"] { background:linear-gradient(135deg, #FF2BD6, __UTAMA__); border:none; color:#fff; box-shadow:0 0 20px rgba(255,43,214,.45); }
+.stButton > button:hover { border-color:var(--aksen); box-shadow:0 0 14px var(--neon); }
+.chip.datar, .status.off { background:#1A1235; }
+[data-testid="stPopoverBody"] { background:#0E0A1D; border:1px solid var(--garis2); box-shadow:0 0 30px rgba(var(--aksen-rgb),.25); }
+</style>
+"""
+
+CSS_AMOLED = """
+<style>
+/* ===== AMOLED: hitam pekat ===== */
+:root { --bg:#000; --panel:#080808; --isian:#101010; --garis:#1D1D1D; --garis2:#2A2A2A; --tinta:#F4F4F4; --muted:#8C8C8C; }
+.stApp { background:#000; }
+section[data-testid="stSidebar"] { background:#030303; border-right:1px solid #181818; }
+[class*="st-key-kartu_"], .kpi, .butir, .akun, .adm-bar, .sb-info, .kosong, .insight, .st-key-baris_akun { background:#080808; border:1px solid #1D1D1D; box-shadow:none; }
+.st-key-baris_akun .akun { background:none; border:none; }
+.kpi:hover { border-color:rgba(var(--aksen-rgb),.6); }
+.kpi.utama { background:__UTAMA__; border-color:transparent; }
+[data-baseweb="menu"], [data-baseweb="calendar"] { background:#0C0C0C !important; border:1px solid #222; }
+[data-baseweb="menu"] li:hover { background:#1A1A1A !important; }
+.chip.datar, .status.off { background:#1A1A1A; }
+[data-testid="stPopoverBody"] { background:#050505; border:1px solid #222; }
+</style>
+"""
+
+CSS_TEMA = {
+    "Liquid Glass": CSS_GLASS,
+    "Aurora": CSS_GLASS + CSS_AURORA,
+    "Senja": CSS_GLASS + CSS_SENJA,
+    "Neon": CSS_NEON,
+    "AMOLED": CSS_AMOLED,
+}
+
+
+def css_pref() -> str:
+    """CSS dari preferensi pengguna: ukuran teks, kepadatan, dan animasi."""
+    ss = st.session_state
+    out = []
+    ukuran = {"Kecil": 14.5, "Normal": 16, "Besar": 17.5}.get(ss.get("pref_font", "Normal"), 16)
+    if ukuran != 16:
+        out.append(f"html {{ font-size:{ukuran}px; }}")
+    if ss.get("pref_padat") == "Ringkas":
+        out.append(
+            '.block-container { padding-top:1.4rem !important; }'
+            ' [data-testid="stVerticalBlock"] { gap:.6rem; }'
+            ' [class*="st-key-kartu_"] { padding:10px 14px !important; margin-bottom:6px !important; }'
+            " .kpi { padding:12px 14px !important; } .butir { padding:9px 12px !important; }"
+            " .kepala { margin-bottom:10px; } .kepala .judul { font-size:21px; }"
+        )
+    if ss.get("pref_animasi"):
+        out.append(
+            "*, *::before, *::after { transition:none !important; animation:none !important; scroll-behavior:auto !important; }"
+            " .kpi:hover { transform:none !important; }"
+        )
+    return "<style>" + "\n".join(out) + "</style>" if out else ""
+
+
 def suntik_css(pal: dict, gaya: str = "Original") -> None:
     gabung = CSS.replace("__TERANG_RGB__", "@@RGB@@")
-    if gaya == "Liquid Glass":
-        gabung += CSS_GLASS
+    gabung += CSS_TEMA.get(gaya, "")
+    gabung += css_pref()
     for kunci, token in (
         ("utama", "__UTAMA__"),
         ("tua", "__TUA__"),
@@ -1557,6 +1707,17 @@ def g_jam_rawan(df: pd.DataFrame, kolom: str, ambang: float, pal: dict) -> go.Fi
     return tata(fig, 300)
 
 
+def bunyi_alarm() -> None:
+    """Bunyi bip pendek lewat browser (WebAudio). Nonce membuat iframe dijalankan ulang."""
+    components.html(
+        "<script>/*" + uuid.uuid4().hex + "*/try{var c=new (window.AudioContext||window.webkitAudioContext)();"
+        "[0,0.28,0.56].forEach(function(t){var o=c.createOscillator(),g=c.createGain();o.type='sine';o.frequency.value=880;"
+        "g.gain.value=0.18;o.connect(g);g.connect(c.destination);o.start(c.currentTime+t);o.stop(c.currentTime+t+0.16);});}"
+        "catch(e){}</script>",
+        height=0,
+    )
+
+
 def banner_alarm(jarak, ambang: float, status_ai: str | None = None) -> None:
     """Pita peringatan di atas halaman live."""
     if jarak is None or pd.isna(jarak):
@@ -1570,6 +1731,9 @@ def banner_alarm(jarak, ambang: float, status_ai: str | None = None) -> None:
     if status_ai == "BAHAYA" and kelas != "bahaya":
         pesan, kelas = pesan + " Model AI memprediksi BAHAYA.", "bahaya"
     st.markdown(f'<div class="alarm {kelas}">{esc(pesan)}</div>', unsafe_allow_html=True)
+    if kelas == "bahaya" and st.session_state.get("alarm_kelas_terakhir") != "bahaya" and st.session_state.get("pref_suara"):
+        bunyi_alarm()
+    st.session_state["alarm_kelas_terakhir"] = kelas
 
 
 def blok_analitik_sensor(did: str, df: pd.DataFrame, kolom: str, ambang: float, pal: dict, awalan: str, kolom_status: str | None = None) -> None:
@@ -2134,6 +2298,7 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
     tipe_grafik = f.get("tipe_grafik", "Garis")
     l1, l2, ambang = cfg["label1"], cfg["label2"], float(cfg["ambang"])
     dasar = str(cfg["topik"]).strip().strip("/")
+    refresh = REFRESH_PREF.get(st.session_state.get("pref_refresh")) or int(cfg["refresh"])
     paket_ai, _ = muat_model_ai()
     paket_fc, _ = muat_model_forecast()
 
@@ -2195,7 +2360,7 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             + perangkat
             + pil_ai
             + f'<span class="pil">{len(df)} data</span>'
-            + f'<span class="pil">Segar tiap {int(cfg["refresh"])} detik</span>'
+            + f'<span class="pil">Segar tiap {refresh} detik</span>'
         )
         if df.empty:
             st.info(f"Tidak ada data dalam {menit} menit terakhir.")
@@ -2380,7 +2545,7 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
         blok_analitik_sensor(did, df, "sensor1", ambang, pal, "xl", kolom_status="status_teks")
         tombol_excel("Unduh data live (Excel)", {"Live": df}, f"live_{did}.xlsx", f"x_live_xlsx_{did}")
 
-    st.fragment(run_every=int(cfg["refresh"]))(isi)()
+    st.fragment(run_every=refresh)(isi)()
 
 
 # ---------------------------------------------------------------------------
@@ -3246,11 +3411,10 @@ def halaman_admin() -> None:
             st.write("")
             st.markdown("**Gaya tampilan bawaan**")
             gaya_simpan = KONFIG["aplikasi"].get("gaya", "Original")
-            gaya_pilih = st.radio(
+            gaya_pilih = st.selectbox(
                 "Gaya bawaan untuk semua pengguna",
                 GAYA_TEMA,
                 index=GAYA_TEMA.index(gaya_simpan) if gaya_simpan in GAYA_TEMA else 0,
-                horizontal=True,
                 key="set_gaya",
             )
             if st.button("Simpan gaya bawaan", key="set_gaya_simpan"):
@@ -3313,8 +3477,36 @@ def halaman_admin() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Menu Pengaturan Akun (ikon gear di sidebar)
+# Menu Pengaturan (ikon gear di sidebar): Akun, Tampilan, Preferensi
 # ---------------------------------------------------------------------------
+def muat_pref(email: str) -> None:
+    """Muat preferensi tersimpan milik pengguna ke session_state (sekali per sesi)."""
+    if st.session_state.get("pref_dimuat") == email:
+        return
+    simpan = baca_akun().get(email, {}).get("pref") or {}
+    for k, v in PREF_BAWAAN.items():
+        nilai = simpan.get(k, v)
+        if k in PREF_PILIHAN and nilai not in PREF_PILIHAN[k]:
+            nilai = v
+        st.session_state[k] = nilai
+    st.session_state["pref_dimuat"] = email
+
+
+def cb_simpan_pref(email: str) -> None:
+    akun = baca_akun()
+    rec = akun.get(email, {"nama": email, "gagal": 0, "diblokir": False})
+    rec["pref"] = {k: st.session_state.get(k, PREF_BAWAAN[k]) for k in PREF_KUNCI}
+    akun[email] = rec
+    simpan_akun(akun)
+
+
+def cb_reset_pref(email: str) -> None:
+    for k, v in PREF_BAWAAN.items():
+        st.session_state[k] = v
+    cb_simpan_pref(email)
+    st.toast("Preferensi dikembalikan ke bawaan.", icon="✅")
+
+
 def cb_simpan_nama_akun(email: str) -> None:
     nama_baru = str(st.session_state.get("inp_nama_akun", "")).strip()[:60]
     akun = baca_akun()
@@ -3325,7 +3517,7 @@ def cb_simpan_nama_akun(email: str) -> None:
         rec.pop("nama_kustom", None)
     akun[email] = rec
     simpan_akun(akun)
-    st.session_state.pesan = "Nama tampilan disimpan."
+    st.toast("Nama tampilan disimpan.", icon="✅")
 
 
 def cb_hapus_akun(email: str) -> None:
@@ -3336,41 +3528,74 @@ def cb_hapus_akun(email: str) -> None:
     keluar()
 
 
-def menu_akun(email: str, nama_tampil: str) -> None:
+def menu_akun(email: str, nama_tampil: str, aktif_list: list) -> None:
     rec = baca_akun().get(email, {})
-    with st.popover("⚙️", help="Pengaturan akun"):
-        st.markdown('<div class="menu-judul">Pengaturan akun</div>', unsafe_allow_html=True)
-        st.markdown(
-            f'<div class="menu-info">{esc(email)}<br>Terakhir masuk: {esc(str(rec.get("terakhir_masuk", "-")))}</div>',
-            unsafe_allow_html=True,
-        )
-        st.text_input("Nama tampilan", value=nama_tampil, key="inp_nama_akun", max_chars=60)
-        st.button("Simpan nama", on_click=cb_simpan_nama_akun, args=(email,), key="btn_simpan_nama_akun", width="stretch")
+    ids = [d["id"] for d in aktif_list]
+    nama_dash = {d["id"]: f'{d.get("ikon", "")} {d["nama"]}'.strip() for d in aktif_list}
+    simpan = dict(on_change=cb_simpan_pref, args=(email,))
 
-        st.divider()
-        st.markdown('<div class="menu-judul">Tema</div>', unsafe_allow_html=True)
-        st.radio("Gaya tampilan", GAYA_TEMA, key="gaya_tema", horizontal=True, label_visibility="collapsed")
+    with st.popover("⚙️", help="Pengaturan"):
+        t_akun, t_tampil, t_pref = st.tabs(["Akun", "Tampilan", "Preferensi"])
 
-        st.divider()
-        st.button("Keluar", on_click=keluar, key="btn_keluar", width="stretch")
-
-        with st.expander("Hapus akun"):
+        with t_akun:
             st.markdown(
-                '<div class="menu-bahaya">Tindakan ini menghapus data akun Anda dari aplikasi ini '
-                "(nama tampilan dan riwayat masuk) lalu Anda keluar. Akun Google Anda sendiri tidak ikut terhapus. "
-                "Tindakan tidak bisa dibatalkan.</div>",
+                f'<div class="menu-info">{esc(email)}<br>Terakhir masuk: {esc(str(rec.get("terakhir_masuk", "-")))}</div>',
                 unsafe_allow_html=True,
             )
-            konfirm = st.text_input("Ketik email Anda untuk konfirmasi", key="konfirm_hapus_akun", placeholder=email)
-            st.button(
-                "Hapus akun permanen",
-                type="primary",
-                disabled=konfirm.strip().lower() != email.lower(),
-                on_click=cb_hapus_akun,
-                args=(email,),
-                key="btn_hapus_akun",
+            st.text_input("Nama tampilan", value=nama_tampil, key="inp_nama_akun", max_chars=60)
+            st.button("Simpan nama", on_click=cb_simpan_nama_akun, args=(email,), key="btn_simpan_nama_akun", width="stretch")
+            st.download_button(
+                "Unduh data akun saya (JSON)",
+                data=json.dumps({"email": email, **rec}, ensure_ascii=False, indent=2).encode("utf-8"),
+                file_name="data_akun.json",
+                mime="application/json",
+                key="dl_akun",
                 width="stretch",
             )
+            st.divider()
+            st.button("Keluar", on_click=keluar, key="btn_keluar", width="stretch")
+            with st.expander("Hapus akun"):
+                st.markdown(
+                    '<div class="menu-bahaya">Tindakan ini menghapus data akun Anda dari aplikasi ini '
+                    "(nama tampilan, riwayat masuk, dan preferensi) lalu Anda keluar. Akun Google Anda sendiri tidak ikut terhapus. "
+                    "Tindakan tidak bisa dibatalkan.</div>",
+                    unsafe_allow_html=True,
+                )
+                konfirm = st.text_input("Ketik email Anda untuk konfirmasi", key="konfirm_hapus_akun", placeholder=email)
+                st.button(
+                    "Hapus akun permanen",
+                    type="primary",
+                    disabled=konfirm.strip().lower() != email.lower(),
+                    on_click=cb_hapus_akun,
+                    args=(email,),
+                    key="btn_hapus_akun",
+                    width="stretch",
+                )
+
+        with t_tampil:
+            st.selectbox("Gaya tema", GAYA_TEMA, key="gaya_tema", **simpan)
+            st.caption(GAYA_INFO.get(st.session_state.get("gaya_tema"), ""))
+            st.selectbox("Warna aksen", PREF_PILIHAN["pref_aksen"], key="pref_aksen", **simpan)
+            st.radio("Ukuran teks", PREF_PILIHAN["pref_font"], key="pref_font", horizontal=True, **simpan)
+            st.radio("Kepadatan tampilan", PREF_PILIHAN["pref_padat"], key="pref_padat", horizontal=True, **simpan)
+            st.toggle("Kurangi animasi", key="pref_animasi", **simpan)
+
+        with t_pref:
+            if st.session_state.get("pref_dash_awal") not in ["", *ids]:
+                st.session_state["pref_dash_awal"] = ""
+            st.selectbox(
+                "Dashboard saat dibuka",
+                ["", *ids],
+                format_func=lambda i: "Dashboard pertama" if not i else nama_dash.get(i, i),
+                key="pref_dash_awal",
+                **simpan,
+            )
+            st.selectbox("Penyegaran data live", PREF_PILIHAN["pref_refresh"], key="pref_refresh", **simpan)
+            st.toggle("Bunyi saat status bahaya", key="pref_suara", **simpan)
+            if st.button("Uji suara", key="btn_uji_suara", width="stretch"):
+                bunyi_alarm()
+            st.divider()
+            st.button("Kembalikan ke bawaan", on_click=cb_reset_pref, args=(email,), key="btn_reset_pref", width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -3388,8 +3613,9 @@ for _k, _v in {
 }.items():
     st.session_state.setdefault(_k, _v)
 
-suntik_css(PALET["Teal"], st.session_state.get("gaya_tema", "Original"))
 EMAIL, NAMA = gerbang()
+muat_pref(EMAIL)
+suntik_css(PALET["Teal"], st.session_state.get("gaya_tema", "Original"))
 st.session_state.email_masuk = EMAIL
 
 if st.button("toggle_admin", key="toggle_admin") and boleh_admin(EMAIL):
@@ -3416,7 +3642,8 @@ with st.sidebar:
     elif aktif:
         ids = [d["id"] for d in aktif]
         if st.session_state.get("dash_terpilih") not in ids:
-            st.session_state["dash_terpilih"] = ids[0]
+            awal_pref = st.session_state.get("pref_dash_awal")
+            st.session_state["dash_terpilih"] = awal_pref if awal_pref in ids else ids[0]
         peta = {d["id"]: d for d in aktif}
         st.markdown('<div class="sb-label">Dashboard</div>', unsafe_allow_html=True)
         st.radio(
@@ -3448,9 +3675,10 @@ with st.sidebar:
             unsafe_allow_html=True,
         )
         with k_gear:
-            menu_akun(EMAIL, nama_tampil)
+            menu_akun(EMAIL, nama_tampil, aktif)
 
-pal = PALET.get((dash or {}).get("warna"), PALET["Teal"])
+_aksen = st.session_state.get("pref_aksen", "Ikuti dashboard")
+pal = PALET[_aksen] if _aksen in PALET else PALET.get((dash or {}).get("warna"), PALET["Teal"])
 suntik_css(pal, st.session_state.get("gaya_tema", "Original"))
 
 if admin:
