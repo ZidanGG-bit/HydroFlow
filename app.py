@@ -78,9 +78,16 @@ LABEL_BAWAAN = {
     "satuan": "order",
 }
 
-LIVE_BAWAAN = {"topik": "", "label1": "Sensor 1", "label2": "Sensor 2", "ambang": 50.0, "refresh": 2, "offline": 15}
+LIVE_BAWAAN = {
+    "topik": "hydro123",
+    "label1": "Sensor Ultrasonik",
+    "label2": "Sensor 2",
+    "ambang": 50.0,
+    "refresh": 2,
+    "offline": 15,
+}
 RENTANG_LIVE = {"15 menit": 15, "1 jam": 60, "6 jam": 360, "24 jam": 1440}
-KUNCI_LIVE = ("sensor1", "sensor2", "servo", "relay", "status")
+KUNCI_LIVE = ("sensor1", "sensor2", "jarak", "servo", "relay", "status")
 LABEL_AI_BAWAAN = {0: "AMAN", 1: "HATI-HATI", 2: "BAHAYA", 3: "DI LUAR JANGKAUAN"}
 
 esc = html.escape
@@ -193,12 +200,12 @@ def muat_konfig() -> dict:
     if FILE_KONFIG.exists():
         try:
             konfig = json.loads(FILE_KONFIG.read_text(encoding="utf-8"))
-            konfig.setdefault("aplikasi", {"nama": "Dashboard Penjualan"})
+            konfig.setdefault("aplikasi", {"nama": "Dashboard HydroFlow"})
             konfig.setdefault("dashboards", [])
             return konfig
         except (json.JSONDecodeError, OSError):
             pass
-    konfig = {"aplikasi": {"nama": "Dashboard Penjualan"}, "dashboards": [dashboard_bawaan()]}
+    konfig = {"aplikasi": {"nama": "Dashboard HydroFlow"}, "dashboards": [dashboard_bawaan()]}
     simpan_konfig(konfig)
     return konfig
 
@@ -206,8 +213,8 @@ def muat_konfig() -> dict:
 KONFIG = muat_konfig()
 
 st.set_page_config(
-    page_title=KONFIG["aplikasi"].get("nama", "Dashboard Penjualan"),
-    page_icon="📊",
+    page_title=KONFIG["aplikasi"].get("nama", "Dashboard HydroFlow"),
+    page_icon="🌊",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -329,7 +336,7 @@ def keluar() -> None:
 
 def halaman_gerbang(judul: str, teks: str, tombol: str | None = None, aksi=None) -> None:
     """Halaman penuh untuk login atau penolakan akses. Selalu menghentikan skrip."""
-    nama_app = KONFIG["aplikasi"].get("nama", "Dashboard Penjualan")
+    nama_app = KONFIG["aplikasi"].get("nama", "Dashboard HydroFlow")
     _, tengah, _ = st.columns([1, 1.4, 1])
     with tengah:
         st.write("")
@@ -337,7 +344,7 @@ def halaman_gerbang(judul: str, teks: str, tombol: str | None = None, aksi=None)
         with st.container(key="kartu_gerbang"):
             st.markdown(
                 f'<div class="brand"><div class="logo">{esc(nama_app[:1].upper())}</div>'
-                f'<div><div class="nama">{esc(nama_app)}</div><div class="tag">Pantauan bisnis harian</div></div></div>'
+                f'<div><div class="nama">{esc(nama_app)}</div><div class="tag">Pantauan sistem & bisnis harian</div></div></div>'
                 f'<div class="judul-kartu" style="font-size:20px;margin-top:18px">{esc(judul)}</div>'
                 f'<div class="sub-kartu" style="font-size:13.5px;line-height:1.6;margin:4px 0 14px">{teks}</div>',
                 unsafe_allow_html=True,
@@ -1168,6 +1175,7 @@ class HubMqtt:
         self._kunci = threading.Lock()
         self._baris: dict[str, deque] = {}
         self._keadaan: dict[str, dict] = {}
+        self._status_teks: dict[str, str] = {}
         self._pesan_terakhir: dict[str, pd.Timestamp] = {}
         self.terhubung = False
         self.galat = ""
@@ -1200,6 +1208,7 @@ class HubMqtt:
                 return
             self._baris[dasar] = deque(maxlen=100_000)
             self._keadaan[dasar] = {}
+            self._status_teks[dasar] = "-"
         if self.terhubung:
             self._klien.subscribe(f"{dasar}/#")
 
@@ -1221,7 +1230,7 @@ class HubMqtt:
 
     @staticmethod
     def _ubah(nama: str, teks: str) -> float:
-        if nama in ("sensor1", "sensor2"):
+        if nama in ("sensor1", "sensor2", "jarak"):
             try:
                 v = float(teks)
             except ValueError:
@@ -1233,7 +1242,13 @@ class HubMqtt:
             except ValueError:
                 return np.nan
         t = teks.upper()
-        return 1.0 if t == "ON" else (0.0 if t == "OFF" else np.nan)
+        if nama == "status":
+            if t in ("ON", "AMAN", "HATI-HATI", "BAHAYA", "HIDUP", "1", "TRUE"):
+                return 1.0
+            if t in ("OFF", "MATI", "0", "FALSE", "DI LUAR JANGKAUAN"):
+                return 0.0
+            return np.nan
+        return 1.0 if t in ("ON", "HIDUP", "1", "TRUE") else (0.0 if t in ("OFF", "MATI", "0", "FALSE") else np.nan)
 
     def _saat_pesan(self, klien, userdata, pesan) -> None:
         topik = pesan.topic
@@ -1244,19 +1259,31 @@ class HubMqtt:
         nama = topik[len(dasar) + 1 :]
         if nama not in KUNCI_LIVE:
             return
-        nilai = self._ubah(nama, pesan.payload.decode("utf-8", "ignore").strip())
+        payload_str = pesan.payload.decode("utf-8", "ignore").strip()
+        nilai = self._ubah(nama, payload_str)
+        target_kunci = "sensor1" if nama == "jarak" else nama
         sekarang = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None)
         with self._kunci:
             kead = self._keadaan[dasar]
-            kead[nama] = nilai
+            kead[target_kunci] = nilai
+            if nama == "status" and payload_str:
+                self._status_teks[dasar] = payload_str.upper()
             if pesan.retain:  # pesan lama yang disimpan broker, bukan tanda perangkat sedang hidup
                 return
             self._pesan_terakhir[dasar] = sekarang
             baris = self._baris[dasar]
-            if nama == "sensor1" or not baris:
-                baris.append({"waktu": sekarang, **{k: kead.get(k, np.nan) for k in KUNCI_LIVE}})
+            if target_kunci == "sensor1" or not baris:
+                baris.append(
+                    {
+                        "waktu": sekarang,
+                        **{k: kead.get(k, np.nan) for k in KUNCI_LIVE},
+                        "status_teks": self._status_teks.get(dasar, "-"),
+                    }
+                )
             else:
-                baris[-1][nama] = nilai
+                baris[-1][target_kunci] = nilai
+                if nama == "status" and payload_str:
+                    baris[-1]["status_teks"] = payload_str.upper()
 
     def ambil(self, dasar: str, menit: int):
         mulai = pd.Timestamp.now(tz="Asia/Jakarta").tz_localize(None) - pd.Timedelta(minutes=menit)
@@ -1267,11 +1294,17 @@ class HubMqtt:
                     break
                 terpilih.append(dict(b))
             kead = dict(self._keadaan.get(dasar, {}))
+            status_teks = self._status_teks.get(dasar, "-")
             terakhir = self._pesan_terakhir.get(dasar)
         terpilih.reverse()
-        df = pd.DataFrame(terpilih, columns=["waktu", *KUNCI_LIVE])
+        df = pd.DataFrame(terpilih, columns=["waktu", *KUNCI_LIVE, "status_teks"])
         return df, dict(
-            terhubung=self.terhubung, galat=self.galat, alamat=self.alamat, terakhir=terakhir, keadaan=kead
+            terhubung=self.terhubung,
+            galat=self.galat,
+            alamat=self.alamat,
+            terakhir=terakhir,
+            keadaan=kead,
+            status_teks=status_teks,
         )
 
 
@@ -1282,7 +1315,7 @@ def hub_mqtt(host: str, port: int, user, sandi, tls: bool, transport: str) -> Hu
 
 def pengaturan_mqtt() -> dict:
     return dict(
-        host=str(rahasia("MQTT_HOST") or "broker.emqx.io"),
+        host=str(rahasia("MQTT_HOST") or "broker.hivemq.com"),
         port=int(rahasia("MQTT_PORT") or 1883),
         user=(str(rahasia("MQTT_USERNAME")) if rahasia("MQTT_USERNAME") else None),
         sandi=(str(rahasia("MQTT_PASSWORD")) if rahasia("MQTT_PASSWORD") else None),
@@ -1328,7 +1361,7 @@ def kartu_live(label: str, nilai: str, ket: str, seri: pd.Series, utama: bool, p
     )
 
 
-def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict) -> go.Figure:
+def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict, ada_s2: bool = True) -> go.Figure:
     fig = go.Figure()
     fig.add_scatter(
         x=df["waktu"],
@@ -1339,15 +1372,16 @@ def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict) -
         line=dict(color=pal["terang"], width=2.5),
         hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
     )
-    fig.add_scatter(
-        x=df["waktu"],
-        y=df["sensor2"],
-        name=l2,
-        mode="lines",
-        connectgaps=False,
-        line=dict(color="#8FB5AE", width=2.5),
-        hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
-    )
+    if ada_s2:
+        fig.add_scatter(
+            x=df["waktu"],
+            y=df["sensor2"],
+            name=l2,
+            mode="lines",
+            connectgaps=False,
+            line=dict(color="#8FB5AE", width=2.5),
+            hovertemplate="%{y:.1f} cm<extra>%{fullData.name}</extra>",
+        )
     fig.add_hline(
         y=ambang,
         line=dict(color="#7F918D", width=1.5, dash="dash"),
@@ -1363,20 +1397,21 @@ def g_live_jarak(df: pd.DataFrame, l1: str, l2: str, ambang: float, pal: dict) -
 
 def g_live_status(df: pd.DataFrame, pal: dict) -> go.Figure:
     fig = go.Figure()
-    for kolom, nama, warna, garis in (
-        ("relay", "Relay dan LED", pal["terang"], "solid"),
-        ("status", "Sistem", "#8FB5AE", "dot"),
-    ):
+    seri_list = []
+    if df["relay"].notna().any():
+        seri_list.append(("relay", "Relay dan LED", pal["terang"], "solid"))
+    seri_list.append(("status", "Sistem", "#8FB5AE" if seri_list else pal["terang"], "dot" if seri_list else "solid"))
+    for kolom, nama, warna, garis in seri_list:
         fig.add_scatter(
             x=df["waktu"],
             y=df[kolom],
             name=nama,
             mode="lines",
             line=dict(color=warna, width=2.2, shape="hv", dash=garis),
-            text=[teks_bool(v, "Hidup", "Mati") for v in df[kolom]],
+            text=[teks_bool(v, "Aktif", "Nonaktif") for v in df[kolom]],
             hovertemplate="%{text}<extra>%{fullData.name}</extra>",
         )
-    fig.update_yaxes(range=[-0.15, 1.15], tickvals=[0, 1], ticktext=["Mati", "Hidup"])
+    fig.update_yaxes(range=[-0.15, 1.15], tickvals=[0, 1], ticktext=["Nonaktif", "Aktif"])
     fig.update_xaxes(tickformat="%H:%M", hoverformat="%d/%m %H:%M:%S")
     fig.update_layout(hovermode="x unified")
     return tata(fig, 330)
@@ -1425,7 +1460,7 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
         if not dasar:
             kepala('<span class="pil">Topik belum diisi</span>' + pil_ai)
             st.info(
-                "Isi topik MQTT dashboard ini di panel admin (Kelola dashboard, Edit). Nilainya harus sama dengan TOPIC_BASE di sketch ESP32."
+                "Isi topik MQTT dashboard ini di panel admin (Kelola dashboard, Edit). Nilainya harus sama dengan TOPIC_PREFIX di sketch ESP32."
             )
             return
         try:
@@ -1451,8 +1486,8 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 st.info(f"Sedang menyambung ke broker {info['alamat']}. {info['galat']}")
             else:
                 st.info(
-                    f"Terhubung ke broker, tetapi belum ada pesan di topik {dasar}/... "
-                    "Pastikan ESP32 menyala dan TOPIC_BASE di sketch sama persis. "
+                    f"Terhubung ke broker ({info['alamat']}), tetapi belum ada pesan di topik {dasar}/... "
+                    "Pastikan ESP32 menyala dan TOPIC_PREFIX di sketch sama persis. "
                     "Riwayat grafik hanya terkumpul selama aplikasi ini berjalan."
                 )
             return
@@ -1476,6 +1511,9 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             return
 
         kead = info["keadaan"]
+        status_teks = info.get("status_teks") or "-"
+        ada_s2 = df["sensor2"].notna().any()
+        ada_relay = df["relay"].notna().any()
 
         def cm(x) -> str:
             return "-" if x is None or pd.isna(x) else f"{x:.1f} cm"
@@ -1488,14 +1526,20 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
             )
 
         s1, s2 = kead.get("sensor1", np.nan), kead.get("sensor2", np.nan)
-        sistem = teks_bool(kead.get("status", np.nan), "ON", "OFF")
+        sistem = status_teks if status_teks != "-" else teks_bool(kead.get("status", np.nan), "ON", "OFF")
         sudut = kead.get("servo", np.nan)
-        kpi = [
-            (l1, cm(s1), ambang_txt(s1), df["sensor1"].tail(60)),
-            (l2, cm(s2), ambang_txt(s2), df["sensor2"].tail(60)),
-            ("Relay dan LED", teks_bool(kead.get("relay", np.nan), "HIDUP", "MATI"), f"Sistem {sistem}", df["relay"].tail(60)),
-            ("Servo", "-" if pd.isna(sudut) else f"{sudut:.0f}°", f"Sistem {sistem}", df["servo"].tail(60)),
-        ]
+
+        kpi = [(l1, cm(s1), ambang_txt(s1), df["sensor1"].tail(60))]
+        if ada_s2:
+            kpi.append((l2, cm(s2), ambang_txt(s2), df["sensor2"].tail(60)))
+        else:
+            kpi.append(("Status ESP32", sistem, "dari topik status", df["status"].tail(60)))
+        if ada_relay:
+            kpi.append(
+                ("Relay dan LED", teks_bool(kead.get("relay", np.nan), "HIDUP", "MATI"), f"Sistem {sistem}", df["relay"].tail(60))
+            )
+        kpi.append(("Servo", "-" if pd.isna(sudut) else f"{sudut:.0f}°", f"Status {sistem}", df["servo"].tail(60)))
+
         if paket_ai is not None:
             jarak_ai = s1 if pd.notna(s1) else s2
             status_ai, yakin_ai = prediksi_ai(jarak_ai)
@@ -1514,11 +1558,15 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 "live_jarak",
                 "Jarak sensor",
                 "Dalam sentimeter, garis putus-putus adalah ambang",
-                g_live_jarak(grafik, l1, l2, ambang, pal),
+                g_live_jarak(grafik, l1, l2, ambang, pal, ada_s2=ada_s2),
             )
         with b:
             kartu_grafik(
-                did, "live_status", "Relay dan sistem", "Hidup atau mati dari waktu ke waktu", g_live_status(grafik, pal)
+                did,
+                "live_status",
+                "Status sistem" if not ada_relay else "Relay dan sistem",
+                "Aktif atau nonaktif dari waktu ke waktu",
+                g_live_status(grafik, pal),
             )
         c, e = st.columns([1, 2])
         with c:
@@ -1533,11 +1581,13 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 data_tabel = {
                     "Waktu": baru["waktu"].dt.strftime("%H:%M:%S"),
                     f"{l1} (cm)": baru["sensor1"].round(1),
-                    f"{l2} (cm)": baru["sensor2"].round(1),
-                    "Servo (°)": baru["servo"].round(0),
-                    "Relay": baru["relay"].map(lambda v: teks_bool(v, "Hidup", "Mati")),
-                    "Sistem": baru["status"].map(lambda v: teks_bool(v, "ON", "OFF")),
                 }
+                if ada_s2:
+                    data_tabel[f"{l2} (cm)"] = baru["sensor2"].round(1)
+                data_tabel["Status ESP32"] = baru["status_teks"].fillna("-")
+                data_tabel["Servo (°)"] = baru["servo"].round(0)
+                if ada_relay:
+                    data_tabel["Relay"] = baru["relay"].map(lambda v: teks_bool(v, "Hidup", "Mati"))
                 if paket_ai is not None:
                     seri_utama = baru["sensor1"].fillna(baru["sensor2"])
                     data_tabel["Prediksi AI"] = prediksi_ai_seri(seri_utama)
@@ -2010,12 +2060,12 @@ def form_live(prefix: str, d: dict, nama: str, ikon: str, deskripsi: str, warna:
         "Topik dasar MQTT",
         cfg["topik"],
         key=f"{prefix}_topik",
-        placeholder="contoh: wistara-7k2/hydroflow",
-        help="Harus sama persis dengan TOPIC_BASE di sketch ESP32, tanpa garis miring di akhir.",
+        placeholder="contoh: hydro123",
+        help="Harus sama persis dengan TOPIC_PREFIX di sketch ESP32, tanpa garis miring di akhir.",
     )
     k1, k2 = st.columns(2)
     label1 = k1.text_input("Nama sensor ultrasonik 1", cfg["label1"], key=f"{prefix}_label1")
-    label2 = k2.text_input("Nama sensor ultrasonik 2", cfg["label2"], key=f"{prefix}_label2")
+    label2 = k2.text_input("Nama sensor ultrasonik 2 (opsional)", cfg["label2"], key=f"{prefix}_label2")
     r1, r2, r3 = st.columns(3)
     ambang = r1.number_input(
         "Ambang jarak (cm)",
@@ -2023,7 +2073,7 @@ def form_live(prefix: str, d: dict, nama: str, ikon: str, deskripsi: str, warna:
         value=float(cfg["ambang"]),
         step=1.0,
         key=f"{prefix}_ambang",
-        help="Sama dengan THRESHOLD_CM di sketch. Dipakai untuk garis batas di grafik.",
+        help="Sama dengan JARAK_AMAN di sketch. Dipakai untuk garis batas di grafik.",
     )
     refresh = r2.number_input(
         "Segarkan setiap (detik)", min_value=1, max_value=60, value=int(cfg["refresh"]), step=1, key=f"{prefix}_refresh"
@@ -2075,7 +2125,7 @@ def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: 
     cfg = d.get("log") or {}
     kolom_lama = dict(cfg.get("kolom") or {})
     st.markdown("**Berkas log dari VS Code**")
-    st.caption("Unggah CSV hasil dataset.py. Tiap baris adalah satu pembacaan sensor.")
+    st.caption("Unggah CSV hasil dataset.py (mis. Hydro_Real_Data/hydro_real_data.csv). Tiap baris adalah satu pembacaan sensor.")
     upload = st.file_uploader(
         "Berkas CSV" if baru else "Ganti berkas CSV (opsional)", type=["csv", "xlsx", "xls"], key=f"{prefix}_file"
     )
@@ -2121,14 +2171,14 @@ def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: 
         st.markdown("**Pemetaan kolom**")
         c1, c2 = st.columns(2)
         tanggal = pilih(
-            c1, "Kolom tanggal atau waktu", "tanggal", ["tanggal", "date", "timestamp", "datetime", "waktu"], True
+            c1, "Kolom tanggal atau waktu", "tanggal", ["date", "tanggal", "datetime", "waktu"], True
         )
         opsi_jam = [c for c in opsi if c != tanggal]
         jam = pilih(
             c2,
             "Kolom jam (kosongkan bila sudah menyatu dengan tanggal)",
             "jam",
-            ["jam", "time"],
+            ["timestamp", "jam", "time"],
             False,
             dasar=opsi_jam,
             tambah=f"_{zlib.crc32(str(tanggal).encode())}",
@@ -2145,7 +2195,7 @@ def form_log(prefix: str, d: dict, baru: bool, nama: str, ikon: str, deskripsi: 
         )
         c5, c6 = st.columns(2)
         servo = pilih(c5, "Kolom servo (derajat)", "servo", ["servo", "sudut", "angle"])
-        valid = pilih(c6, "Kolom validitas sensor (mis. VALID)", "valid", ["valid", "sensor"])
+        valid = pilih(c6, "Kolom validitas sensor (mis. VALID)", "valid", ["sensor_status", "valid", "sensor"])
         c7, c8, c9 = st.columns(3)
         led_m = pilih(c7, "Kolom LED merah", "led_m", ["merah", "red"])
         led_k = pilih(c8, "Kolom LED kuning", "led_k", ["kuning", "yellow"])
@@ -2210,7 +2260,7 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
     baru = d is None
     d = d or {
         "nama": "",
-        "ikon": "📈",
+        "ikon": "🌊",
         "deskripsi": "",
         "warna": "Teal",
         "sumber": "csv",
@@ -2224,8 +2274,8 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
 
     st.markdown("**Identitas**")
     c1, c2 = st.columns([3, 1])
-    nama = c1.text_input("Nama dashboard", d["nama"], key=f"{prefix}_nama", placeholder="Contoh: Penjualan Cabang Bandung")
-    ikon = c2.text_input("Ikon (emoji)", d.get("ikon", "📊"), key=f"{prefix}_ikon", max_chars=4)
+    nama = c1.text_input("Nama dashboard", d["nama"], key=f"{prefix}_nama", placeholder="Contoh: Monitoring HydroFlow Live")
+    ikon = c2.text_input("Ikon (emoji)", d.get("ikon", "🌊"), key=f"{prefix}_ikon", max_chars=4)
     deskripsi = st.text_input("Deskripsi singkat", d.get("deskripsi", ""), key=f"{prefix}_desk")
     warna = st.radio(
         "Warna tema",
@@ -2241,22 +2291,22 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
         pilih = st.radio(
             "Sumber",
             [
-                "Unggah berkas CSV atau Excel",
-                "Data simulasi (demo)",
                 "Live dari ESP32 (MQTT)",
                 "Log sensor dari VS Code (CSV)",
+                "Unggah berkas CSV atau Excel",
+                "Data simulasi (demo)",
             ],
             horizontal=True,
             key=f"{prefix}_sumber",
             label_visibility="collapsed",
         )
         sumber = (
-            "csv"
-            if pilih.startswith("Unggah")
-            else "live"
+            "live"
             if pilih.startswith("Live")
             else "log"
             if pilih.startswith("Log")
+            else "csv"
+            if pilih.startswith("Unggah")
             else "simulasi"
         )
 
@@ -2554,7 +2604,7 @@ def halaman_admin() -> None:
             )
             if st.button("Simpan nama", key="set_simpan"):
                 k = muat_konfig()
-                k["aplikasi"]["nama"] = nama_app.strip() or "Dashboard Penjualan"
+                k["aplikasi"]["nama"] = nama_app.strip() or "Dashboard HydroFlow"
                 simpan_konfig(k)
                 st.session_state.pesan = "Nama aplikasi disimpan."
                 st.rerun()
@@ -2638,12 +2688,12 @@ components.html(HOTKEY_JS, height=0)
 admin = st.session_state.admin_terbuka
 aktif = [d for d in KONFIG["dashboards"] if d.get("aktif")]
 dash = df = galat = filt = None
-nama_app = KONFIG["aplikasi"].get("nama", "Dashboard Penjualan")
+nama_app = KONFIG["aplikasi"].get("nama", "Dashboard HydroFlow")
 
 with st.sidebar:
     st.markdown(
         f'<div class="brand"><div class="logo">{esc(nama_app[:1].upper())}</div>'
-        f'<div><div class="nama">{esc(nama_app)}</div><div class="tag">Pantauan bisnis harian</div></div></div>',
+        f'<div><div class="nama">{esc(nama_app)}</div><div class="tag">Pantauan sistem & bisnis harian</div></div></div>',
         unsafe_allow_html=True,
     )
     if admin:
