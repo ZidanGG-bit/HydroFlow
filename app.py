@@ -510,6 +510,20 @@ div[data-baseweb="tab-highlight"] { background-color:var(--aksen) !important; }
 .alarm.bahaya { background:rgba(248,113,113,.14); border:1px solid rgba(248,113,113,.4); color:#FF9D9D; }
 .alarm.waspada { background:rgba(251,191,36,.12); border:1px solid rgba(251,191,36,.4); color:#FBBF24; }
 .alarm.ok { background:rgba(52,211,153,.10); border:1px solid rgba(52,211,153,.3); color:#5EE0A8; }
+
+/* --- Baris akun & menu pengaturan --- */
+.st-key-baris_akun .akun { margin-bottom:0; }
+.st-key-baris_akun [data-testid="stPopover"], .st-key-baris_akun [data-testid="stPopover"] > div { width:100%; }
+.st-key-baris_akun [data-testid="stPopover"] button {
+  width:100%; height:58px; border-radius:12px; border:1px solid var(--garis2);
+  background:var(--panel); color:var(--tinta); font-size:20px; padding:0; }
+.st-key-baris_akun [data-testid="stPopover"] button:hover { border-color:var(--aksen); color:var(--aksen); }
+.st-key-baris_akun [data-testid="stPopover"] button svg,
+.st-key-baris_akun [data-testid="stPopover"] button [data-testid="stIconMaterial"] { display:none; }
+[data-testid="stPopoverBody"] { background:#152120; border:1px solid var(--garis2); border-radius:14px; min-width:290px; }
+.menu-judul { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.6px; color:var(--muted); margin:2px 0 6px; }
+.menu-info { font-size:12.5px; color:var(--muted); margin-bottom:8px; line-height:1.5; }
+.menu-bahaya { font-size:12.5px; color:#FF9D9D; margin-bottom:8px; line-height:1.5; }
 </style>
 """
 
@@ -639,6 +653,13 @@ section[data-testid="stSidebar"] {
 kbd { background:var(--kaca-kuat); border-color:var(--kaca-terang); }
 ::-webkit-scrollbar { width:10px; height:10px; }
 ::-webkit-scrollbar-thumb { background:rgba(255,255,255,.18); border-radius:10px; }
+
+.st-key-baris_akun [data-testid="stPopover"] button {
+  background:var(--kaca); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--kaca-garis); box-shadow:var(--bayang); }
+[data-testid="stPopoverBody"] {
+  background:rgba(18,30,29,.80); backdrop-filter:blur(28px) saturate(180%); -webkit-backdrop-filter:blur(28px) saturate(180%);
+  border:1px solid var(--kaca-garis); border-radius:18px; box-shadow:0 18px 50px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.2); }
 </style>
 """
 
@@ -3287,6 +3308,67 @@ def halaman_admin() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Menu Pengaturan Akun (ikon gear di sidebar)
+# ---------------------------------------------------------------------------
+def cb_simpan_nama_akun(email: str) -> None:
+    nama_baru = str(st.session_state.get("inp_nama_akun", "")).strip()[:60]
+    akun = baca_akun()
+    rec = akun.get(email, {"nama": email, "gagal": 0, "diblokir": False})
+    if nama_baru:
+        rec["nama_kustom"] = nama_baru
+    else:
+        rec.pop("nama_kustom", None)
+    akun[email] = rec
+    simpan_akun(akun)
+    st.session_state.pesan = "Nama tampilan disimpan."
+
+
+def cb_hapus_akun(email: str) -> None:
+    akun = baca_akun()
+    akun.pop(email, None)
+    simpan_akun(akun)
+    st.session_state.pop("konfirm_hapus_akun", None)
+    keluar()
+
+
+def menu_akun(email: str, nama_tampil: str) -> None:
+    rec = baca_akun().get(email, {})
+    with st.popover("⚙️", help="Pengaturan akun"):
+        st.markdown('<div class="menu-judul">Pengaturan akun</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="menu-info">{esc(email)}<br>Terakhir masuk: {esc(str(rec.get("terakhir_masuk", "-")))}</div>',
+            unsafe_allow_html=True,
+        )
+        st.text_input("Nama tampilan", value=nama_tampil, key="inp_nama_akun", max_chars=60)
+        st.button("Simpan nama", on_click=cb_simpan_nama_akun, args=(email,), key="btn_simpan_nama_akun", width="stretch")
+
+        st.divider()
+        st.markdown('<div class="menu-judul">Tema</div>', unsafe_allow_html=True)
+        st.radio("Gaya tampilan", GAYA_TEMA, key="gaya_tema", horizontal=True, label_visibility="collapsed")
+
+        st.divider()
+        st.button("Keluar", on_click=keluar, key="btn_keluar", width="stretch")
+
+        with st.expander("Hapus akun"):
+            st.markdown(
+                '<div class="menu-bahaya">Tindakan ini menghapus data akun Anda dari aplikasi ini '
+                "(nama tampilan dan riwayat masuk) lalu Anda keluar. Akun Google Anda sendiri tidak ikut terhapus. "
+                "Tindakan tidak bisa dibatalkan.</div>",
+                unsafe_allow_html=True,
+            )
+            konfirm = st.text_input("Ketik email Anda untuk konfirmasi", key="konfirm_hapus_akun", placeholder=email)
+            st.button(
+                "Hapus akun permanen",
+                type="primary",
+                disabled=konfirm.strip().lower() != email.lower(),
+                on_click=cb_hapus_akun,
+                args=(email,),
+                key="btn_hapus_akun",
+                width="stretch",
+            )
+
+
+# ---------------------------------------------------------------------------
 # Alur Eksekusi Utama
 # ---------------------------------------------------------------------------
 for _k, _v in {
@@ -3351,16 +3433,17 @@ with st.sidebar:
             if df is not None:
                 filt = filter_sidebar(dash, df)
 
-    st.markdown('<div class="sb-label">Gaya tampilan</div>', unsafe_allow_html=True)
-    st.radio("Gaya tampilan", GAYA_TEMA, key="gaya_tema", horizontal=True, label_visibility="collapsed")
-
     st.markdown('<div style="height:18px"></div>', unsafe_allow_html=True)
-    st.markdown(
-        f'<div class="akun"><div class="av">{esc((NAMA or EMAIL)[:1].upper())}</div>'
-        f'<div class="info"><div class="n">{esc(NAMA)}</div><div class="e">{esc(EMAIL)}</div></div></div>',
-        unsafe_allow_html=True,
-    )
-    st.button("Keluar", on_click=keluar, key="btn_keluar", width="stretch")
+    nama_tampil = baca_akun().get(EMAIL, {}).get("nama_kustom") or NAMA
+    with st.container(key="baris_akun"):
+        k_info, k_gear = st.columns([5, 1.3], vertical_alignment="center")
+        k_info.markdown(
+            f'<div class="akun"><div class="av">{esc((nama_tampil or EMAIL)[:1].upper())}</div>'
+            f'<div class="info"><div class="n">{esc(nama_tampil)}</div><div class="e">{esc(EMAIL)}</div></div></div>',
+            unsafe_allow_html=True,
+        )
+        with k_gear:
+            menu_akun(EMAIL, nama_tampil)
 
 pal = PALET.get((dash or {}).get("warna"), PALET["Teal"])
 suntik_css(pal, st.session_state.get("gaya_tema", "Original"))
