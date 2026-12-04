@@ -552,8 +552,101 @@ HOTKEY_JS = """
 """
 
 
-def suntik_css(pal: dict) -> None:
-    css = CSS.replace("__TERANG_RGB__", "@@RGB@@")
+GAYA_TEMA = ["Original", "Liquid Glass"]
+
+CSS_GLASS = """
+<style>
+/* ===== Gaya Liquid Glass ===== */
+:root {
+  --kaca:rgba(255,255,255,.07); --kaca-kuat:rgba(255,255,255,.12);
+  --kaca-garis:rgba(255,255,255,.18); --kaca-terang:rgba(255,255,255,.28);
+  --bayang:0 8px 32px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.22);
+  --garis:rgba(255,255,255,.12); --garis2:rgba(255,255,255,.20); --panel:rgba(255,255,255,.07); --isian:rgba(255,255,255,.08);
+}
+.stApp {
+  background:
+    radial-gradient(900px 600px at 8% 6%, __UTAMA__66, transparent 60%),
+    radial-gradient(800px 560px at 92% 14%, __TERANG__40, transparent 62%),
+    radial-gradient(900px 700px at 70% 100%, __LEMBUT__B3, transparent 60%),
+    radial-gradient(700px 500px at 0% 90%, __TUA__59, transparent 60%),
+    linear-gradient(160deg, #07100F 0%, #0B1716 55%, #08110F 100%);
+  background-attachment: fixed;
+}
+header[data-testid="stHeader"] { background:transparent; }
+section[data-testid="stSidebar"] {
+  background:linear-gradient(180deg, rgba(255,255,255,.08), rgba(255,255,255,.03));
+  backdrop-filter:blur(28px) saturate(170%); -webkit-backdrop-filter:blur(28px) saturate(170%);
+  border-right:1px solid var(--kaca-garis);
+  box-shadow:inset -1px 0 0 rgba(255,255,255,.06);
+}
+.brand { border-bottom:1px solid var(--kaca-garis); }
+.brand .logo { box-shadow:0 6px 18px __UTAMA__80, inset 0 1px 0 rgba(255,255,255,.4); }
+
+[class*="st-key-kartu_"], .kpi, .butir, .akun, .adm-bar, .sb-info, .kosong, .insight {
+  background:linear-gradient(145deg, var(--kaca-kuat), var(--kaca));
+  backdrop-filter:blur(22px) saturate(180%); -webkit-backdrop-filter:blur(22px) saturate(180%);
+  border:1px solid var(--kaca-garis);
+  box-shadow:var(--bayang);
+}
+[class*="st-key-kartu_"] { border-radius:22px; }
+.kpi, .adm-bar, .kosong { border-radius:20px; }
+.butir, .akun, .insight, .sb-info { border-radius:16px; }
+.adm-bar, .insight { border-left:3px solid var(--aksen); }
+
+/* kilau permukaan kaca */
+.kpi::before, .butir::before {
+  content:""; position:absolute; inset:0; pointer-events:none; border-radius:inherit;
+  background:linear-gradient(120deg, rgba(255,255,255,.20) 0%, rgba(255,255,255,.04) 28%, transparent 46%);
+}
+.butir { position:relative; overflow:hidden; }
+.kpi:hover { transform:translateY(-3px); border-color:var(--kaca-terang); box-shadow:0 14px 40px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.3); }
+.kpi.utama {
+  background:linear-gradient(135deg, __UTAMA__D9, __TUA__B3);
+  border:1px solid rgba(255,255,255,.35);
+  box-shadow:0 12px 36px __UTAMA__59, inset 0 1px 0 rgba(255,255,255,.45);
+}
+.pil { background:var(--kaca); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border:1px solid var(--kaca-garis); }
+.pil.aksen { background:rgba(var(--aksen-rgb),.18); }
+
+[data-baseweb="select"] > div, [data-baseweb="input"] > div, [data-baseweb="textarea"] > div, [data-baseweb="base-input"] {
+  background:var(--kaca) !important; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--kaca-garis) !important; border-radius:12px !important;
+}
+[data-baseweb="menu"], [data-baseweb="calendar"], [data-baseweb="popover"] > div {
+  background:rgba(18,30,29,.78) !important; backdrop-filter:blur(26px) saturate(180%); -webkit-backdrop-filter:blur(26px) saturate(180%);
+  border:1px solid var(--kaca-garis); border-radius:14px !important;
+}
+.stButton > button, [data-testid="stDownloadButton"] button, [data-testid="stFormSubmitButton"] button {
+  background:var(--kaca); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--kaca-garis); border-radius:12px; color:var(--tinta);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.2); transition:all .15s ease;
+}
+.stButton > button:hover, [data-testid="stDownloadButton"] button:hover {
+  background:var(--kaca-kuat); border-color:var(--aksen); color:var(--aksen); transform:translateY(-1px);
+}
+.stButton > button[kind="primary"], [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"] {
+  background:linear-gradient(135deg, __UTAMA__E6, __TUA__CC); border:1px solid rgba(255,255,255,.35); color:#fff;
+  box-shadow:0 8px 22px __UTAMA__59, inset 0 1px 0 rgba(255,255,255,.4);
+}
+.stButton > button[kind="primary"]:hover { color:#fff; filter:brightness(1.1); }
+
+[data-testid="stTabs"] [role="tablist"] { border-bottom:1px solid var(--kaca-garis); }
+[data-testid="stAlert"] { background:var(--kaca) !important; backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); border:1px solid var(--kaca-garis); }
+[data-testid="stToast"] { background:rgba(18,30,29,.75) !important; backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px); }
+[data-testid="stFileUploaderDropzone"] { background:var(--kaca) !important; border:1px dashed var(--kaca-terang) !important; border-radius:16px; }
+[data-testid="stDataFrame"] { border-radius:14px; overflow:hidden; border:1px solid var(--kaca-garis); }
+.alarm { backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); border-radius:16px; box-shadow:var(--bayang); }
+kbd { background:var(--kaca-kuat); border-color:var(--kaca-terang); }
+::-webkit-scrollbar { width:10px; height:10px; }
+::-webkit-scrollbar-thumb { background:rgba(255,255,255,.18); border-radius:10px; }
+</style>
+"""
+
+
+def suntik_css(pal: dict, gaya: str = "Original") -> None:
+    gabung = CSS.replace("__TERANG_RGB__", "@@RGB@@")
+    if gaya == "Liquid Glass":
+        gabung += CSS_GLASS
     for kunci, token in (
         ("utama", "__UTAMA__"),
         ("tua", "__TUA__"),
@@ -561,10 +654,10 @@ def suntik_css(pal: dict) -> None:
         ("sangat", "__SANGAT__"),
         ("terang", "__TERANG__"),
     ):
-        css = css.replace(token, pal[kunci])
+        gabung = gabung.replace(token, pal[kunci])
     h = pal["terang"].lstrip("#")
-    css = css.replace("@@RGB@@", ",".join(str(int(h[i : i + 2], 16)) for i in (0, 2, 4)))
-    st.markdown(css, unsafe_allow_html=True)
+    gabung = gabung.replace("@@RGB@@", ",".join(str(int(h[i : i + 2], 16)) for i in (0, 2, 4)))
+    st.markdown(gabung, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------
@@ -3125,6 +3218,23 @@ def halaman_admin() -> None:
                 st.rerun()
 
             st.write("")
+            st.markdown("**Gaya tampilan bawaan**")
+            gaya_simpan = KONFIG["aplikasi"].get("gaya", "Original")
+            gaya_pilih = st.radio(
+                "Gaya bawaan untuk semua pengguna",
+                GAYA_TEMA,
+                index=GAYA_TEMA.index(gaya_simpan) if gaya_simpan in GAYA_TEMA else 0,
+                horizontal=True,
+                key="set_gaya",
+            )
+            if st.button("Simpan gaya bawaan", key="set_gaya_simpan"):
+                k = muat_konfig()
+                k["aplikasi"]["gaya"] = gaya_pilih
+                simpan_konfig(k)
+                st.session_state.pesan = "Gaya bawaan disimpan. Berlaku untuk sesi berikutnya."
+                st.rerun()
+
+            st.write("")
             st.markdown("**Status Model AI (.pkl)**")
             paket_ai, galat_ai = muat_model_ai()
             if paket_ai is not None:
@@ -3187,10 +3297,11 @@ for _k, _v in {
     "edit_id": None,
     "hapus_id": None,
     "tambah_n": 0,
+    "gaya_tema": KONFIG["aplikasi"].get("gaya", "Original"),
 }.items():
     st.session_state.setdefault(_k, _v)
 
-suntik_css(PALET["Teal"])
+suntik_css(PALET["Teal"], st.session_state.get("gaya_tema", "Original"))
 EMAIL, NAMA = gerbang()
 st.session_state.email_masuk = EMAIL
 
@@ -3240,6 +3351,9 @@ with st.sidebar:
             if df is not None:
                 filt = filter_sidebar(dash, df)
 
+    st.markdown('<div class="sb-label">Gaya tampilan</div>', unsafe_allow_html=True)
+    st.radio("Gaya tampilan", GAYA_TEMA, key="gaya_tema", horizontal=True, label_visibility="collapsed")
+
     st.markdown('<div style="height:18px"></div>', unsafe_allow_html=True)
     st.markdown(
         f'<div class="akun"><div class="av">{esc((NAMA or EMAIL)[:1].upper())}</div>'
@@ -3249,7 +3363,7 @@ with st.sidebar:
     st.button("Keluar", on_click=keluar, key="btn_keluar", width="stretch")
 
 pal = PALET.get((dash or {}).get("warna"), PALET["Teal"])
-suntik_css(pal)
+suntik_css(pal, st.session_state.get("gaya_tema", "Original"))
 
 if admin:
     halaman_admin()
