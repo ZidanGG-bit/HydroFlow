@@ -345,8 +345,30 @@ def prediksi_ai(jarak) -> tuple[str, float | None]:
     return "AMAN", None
 
 
-def prediksi_ai_seri(seri: pd.Series) -> list[str]:
-    return [prediksi_ai(v)[0] for v in seri]
+def prediksi_ai_seri(seri) -> list[str]:
+    """Prediksi status untuk banyak nilai sekaligus (satu panggilan model, bukan satu per baris)."""
+    v = pd.to_numeric(pd.Series(seri), errors="coerce").to_numpy(dtype=float)
+    hasil = np.full(len(v), "-", dtype=object)
+    ada = ~np.isnan(v)
+    luar = ada & ((v <= 0) | (v > 400))
+    sah = ada & ~luar
+    hasil[luar] = "DI LUAR JANGKAUAN"
+    if sah.any():
+        label = None
+        paket, _ = muat_model_ai()
+        if paket is not None and paket.get("model") is not None:
+            try:
+                pred = paket["model"].predict(v[sah].reshape(-1, 1))
+                le = paket.get("label_encoder")
+                hasil_le = le.inverse_transform(pred) if le is not None else pred
+                label = [str(x).upper() for x in hasil_le]
+            except Exception:  # noqa: BLE001
+                label = None
+        if label is None:
+            x = v[sah]
+            label = np.where(x <= 20, "BAHAYA", np.where(x <= 35, "HATI-HATI", "AMAN"))
+        hasil[sah] = label
+    return list(hasil)
 
 
 @st.cache_resource(show_spinner=False)
@@ -1785,6 +1807,7 @@ def g_sensor_utama(
     ada_s2: bool = False,
     online: bool = True,
     batas_ekstra: list[float] | None = None,
+    pred_siap: pd.DataFrame | None = None,
 ) -> go.Figure:
     fig = go.Figure()
     x_val = df[kolom_waktu]
@@ -1894,7 +1917,7 @@ def g_sensor_utama(
             )
 
     if online:
-        df_pred = prediksi_grafik_ai(df, kolom_waktu=kolom_waktu, kolom_nilai=kolom_1)
+        df_pred = pred_siap if pred_siap is not None else prediksi_grafik_ai(df, kolom_waktu=kolom_waktu, kolom_nilai=kolom_1)
         if not df_pred.empty:
             sumber_pred = str(df_pred["sumber"].iloc[0])
             fig.add_scatter(
@@ -2370,6 +2393,8 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
         ada_s2 = df["sensor2"].notna().any()
         ada_relay = df["relay"].notna().any()
         grafik = ringkas_live(df, menit)
+        grafik_plot = kurangi(grafik, 1500)
+        df_forecast = None
 
         # Fitur baru: banner alarm
         if online:
@@ -2460,7 +2485,7 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 f"Jarak sensor ({tipe_grafik})",
                 sub_jarak,
                 g_sensor_utama(
-                    grafik,
+                    grafik_plot,
                     kolom_waktu="waktu",
                     kolom_1="sensor1",
                     l1=l1,
@@ -2471,6 +2496,7 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                     l2=l2,
                     ada_s2=ada_s2,
                     online=online,
+                    pred_siap=df_forecast if online else None,
                 ),
             )
         with b:
@@ -2517,10 +2543,10 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 "live_status",
                 "Status sistem",
                 "Aktif atau nonaktif dari waktu ke waktu",
-                g_live_status(grafik, pal),
+                g_live_status(grafik_plot, pal),
             )
         with d_col:
-            kartu_grafik(did, "live_servo", "Sudut servo", "Posisi servo dalam derajat", g_live_servo(grafik, pal))
+            kartu_grafik(did, "live_servo", "Sudut servo", "Posisi servo dalam derajat", g_live_servo(grafik_plot, pal))
         with e:
             with st.container(key=f"kartu_{did}_live_tabel"):
                 st.markdown(
@@ -2540,10 +2566,17 @@ def render_live(d: dict, f: dict, pal: dict) -> None:
                 tabel = pd.DataFrame(data_tabel)
                 st.dataframe(tabel, hide_index=True, width="stretch", height=262)
 
-        # Fitur baru: analitik sensor lanjutan + ekspor Excel
-        st.markdown('<div class="judul-kartu">Analitik sensor lanjutan</div>', unsafe_allow_html=True)
-        blok_analitik_sensor(did, df, "sensor1", ambang, pal, "xl", kolom_status="status_teks")
-        tombol_excel("Unduh data live (Excel)", {"Live": df}, f"live_{did}.xlsx", f"x_live_xlsx_{did}")
+        # Analitik lanjutan hanya dihitung bila diminta, supaya penyegaran tetap ringan
+        if st.toggle("Tampilkan analitik lanjutan (lebih berat)", key=f"x_tog_{did}", value=False):
+            st.markdown('<div class="judul-kartu">Analitik sensor lanjutan</div>', unsafe_allow_html=True)
+            blok_analitik_sensor(did, df, "sensor1", ambang, pal, "xl", kolom_status="status_teks")
+            st.download_button(
+                "Unduh data live (CSV)",
+                data=df.to_csv(index=False).encode("utf-8"),
+                file_name=f"live_{did}.csv",
+                mime="text/csv",
+                key=f"x_live_csv_{did}",
+            )
 
     st.fragment(run_every=refresh)(isi)()
 
@@ -2632,7 +2665,12 @@ def muat_log(d: dict):
 
 
 def kurangi(df: pd.DataFrame, maks: int = 3000) -> pd.DataFrame:
-    return df if len(df) <= maks else df.iloc[:: int(np.ceil(len(df) / maks))]
+    if len(df) <= maks:
+        return df
+    sub = df.iloc[:: int(np.ceil(len(df) / maks))]
+    if sub.index[-1] != df.index[-1]:
+        sub = pd.concat([sub, df.iloc[[-1]]])
+    return sub
 
 
 def led_teks(r) -> str | None:
