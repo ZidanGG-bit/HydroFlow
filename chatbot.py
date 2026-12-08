@@ -84,55 +84,87 @@ def _aliran_jawaban(api_key: str, model: str, sistem: str, pesan: list[dict]):
 
 
 # ---------------------------------------------------------------------------
-# Antarmuka
+# Antarmuka: tombol melayang + jendela chat (dialog)
 # ---------------------------------------------------------------------------
-def tampilkan_chatbot(did: str, nama_dash: str, rahasia) -> None:
-    api_key = rahasia("GEMINI_API_KEY")
-    model = str(rahasia("CHATBOT_MODEL") or MODEL_BAWAAN)
-    kunci_riwayat = f"chat_{did}"
-    riwayat: list[dict] = st.session_state.setdefault(kunci_riwayat, [])
+SARAN = ["Ringkas data ini", "Apa yang menonjol?", "Ada hal janggal?"]
 
-    st.write("")
-    with st.container(key=f"kartu_{did}_chat"):
-        kiri, kanan = st.columns([6, 1], vertical_alignment="center")
-        kiri.markdown(
-            '<div class="judul-kartu">Asisten dashboard</div>'
-            '<div class="sub-kartu">Tanya soal data yang sedang tampil, misalnya tren, nilai tertinggi, atau kondisi sensor</div>',
-            unsafe_allow_html=True,
-        )
-        if riwayat and kanan.button("Hapus chat", key=f"chat_reset_{did}", width="stretch"):
-            st.session_state[kunci_riwayat] = []
-            st.rerun()
+CSS_CHAT = """
+<style>
+.st-key-chat_float { position:fixed; right:28px; bottom:84px; z-index:999; width:auto !important; }
+.st-key-chat_float button {
+  border-radius:999px !important; padding:.55rem 1.15rem !important; border:none !important;
+  background:var(--aksen) !important; box-shadow:0 10px 28px rgba(var(--aksen-rgb),.45) !important;
+  transition:transform .15s ease, filter .15s ease;
+}
+.st-key-chat_float button p { color:#062B27 !important; font-weight:800 !important; }
+.st-key-chat_float button:hover { transform:translateY(-2px); filter:brightness(1.08); }
+</style>
+"""
 
-        if not api_key:
-            st.info("Tambahkan GEMINI_API_KEY di secrets Streamlit untuk mengaktifkan asisten.")
-            return
 
+@st.dialog("Asisten dashboard", width="large")
+def _dialog_chat(did: str, nama_dash: str, api_key: str, model: str) -> None:
+    kunci = f"chat_{did}"
+    riwayat: list[dict] = st.session_state.setdefault(kunci, [])
+
+    atas, hapus = st.columns([5, 1], vertical_alignment="center")
+    atas.caption(f"Menjawab dari ringkasan data pada dashboard {nama_dash}.")
+    if riwayat and hapus.button("Hapus chat", key=f"chat_hapus_{did}", width="stretch"):
+        st.session_state[kunci] = []
+        st.rerun(scope="fragment")
+
+    wadah = st.container(height=380, border=False)  # area pesan, dibuat dulu supaya tampil di atas
+
+    tanya = None
+    if not riwayat:
+        for kol, teks_saran in zip(st.columns(len(SARAN)), SARAN):
+            if kol.button(teks_saran, key=f"saran_{did}_{teks_saran}", width="stretch"):
+                tanya = teks_saran
+    with st.form(f"chat_form_{did}", clear_on_submit=True, border=False):
+        a, b = st.columns([6, 1], vertical_alignment="bottom")
+        isi = a.text_input("Pertanyaan", placeholder="Tanyakan sesuatu tentang data ini...", label_visibility="collapsed")
+        kirim = b.form_submit_button("Kirim", type="primary", width="stretch")
+    if kirim and isi.strip():
+        tanya = isi.strip()
+
+    with wadah:
+        if not riwayat and not tanya:
+            st.markdown(
+                '<div class="sub-kartu" style="text-align:center;padding-top:110px">'
+                "Belum ada percakapan. Pilih saran di bawah atau ketik pertanyaan Anda.</div>",
+                unsafe_allow_html=True,
+            )
         for m in riwayat:
             with st.chat_message(m["role"]):
                 st.markdown(m["content"])
+        if tanya:
+            riwayat.append({"role": "user", "content": tanya})
+            with st.chat_message("user"):
+                st.markdown(tanya)
+            konteks = st.session_state.get(f"konteks_{did}") or "Belum ada data yang dimuat."
+            sistem = PETUNJUK_SISTEM.format(nama=nama_dash, konteks=konteks)
+            pesan = riwayat[-MAKS_RIWAYAT:]
+            if pesan and pesan[0]["role"] != "user":
+                pesan = pesan[1:]
+            with st.chat_message("assistant"):
+                try:
+                    jawab = st.write_stream(_aliran_jawaban(api_key, model, sistem, pesan))
+                except ImportError:
+                    jawab = "Paket google-genai belum terpasang. Tambahkan `google-genai` ke requirements.txt."
+                    st.error(jawab)
+                except Exception as e:  # noqa: BLE001
+                    jawab = f"Asisten gagal menjawab ({type(e).__name__}). Coba lagi sebentar."
+                    st.error(jawab)
+            riwayat.append({"role": "assistant", "content": jawab})
 
-        tanya = st.chat_input("Tanyakan sesuatu tentang dashboard ini", key=f"chat_in_{did}")
-        if not tanya:
-            return
 
-        riwayat.append({"role": "user", "content": tanya})
-        with st.chat_message("user"):
-            st.markdown(tanya)
-
-        konteks = st.session_state.get(f"konteks_{did}") or "Belum ada data yang dimuat."
-        sistem = PETUNJUK_SISTEM.format(nama=nama_dash, konteks=konteks)
-        pesan = riwayat[-MAKS_RIWAYAT:]
-        if pesan and pesan[0]["role"] != "user":  # API mensyaratkan pesan pertama dari user
-            pesan = pesan[1:]
-
-        with st.chat_message("assistant"):
-            try:
-                jawab = st.write_stream(_aliran_jawaban(str(api_key), model, sistem, pesan))
-            except ImportError:
-                jawab = "Paket google-genai belum terpasang. Tambahkan `google-genai` ke requirements.txt."
-                st.error(jawab)
-            except Exception as e:  # noqa: BLE001
-                jawab = f"Asisten gagal menjawab ({type(e).__name__}). Coba lagi sebentar."
-                st.error(jawab)
-        riwayat.append({"role": "assistant", "content": jawab})
+def tampilkan_chatbot(did: str, nama_dash: str, rahasia) -> None:
+    api_key = rahasia("GEMINI_API_KEY")
+    model = str(rahasia("CHATBOT_MODEL") or MODEL_BAWAAN)
+    st.markdown(CSS_CHAT, unsafe_allow_html=True)
+    with st.container(key="chat_float"):
+        if st.button("\U0001F4AC Tanya AI", key=f"chat_buka_{did}"):
+            if not api_key:
+                st.toast("Tambahkan GEMINI_API_KEY di secrets Streamlit untuk mengaktifkan asisten.", icon="\u26A0\uFE0F")
+            else:
+                _dialog_chat(did, nama_dash, str(api_key), model)
