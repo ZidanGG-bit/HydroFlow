@@ -18,6 +18,8 @@ import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
+import filtrasi
+
 st.set_page_config(
     page_title="Wistara Dashboard",
     page_icon="🌊",
@@ -145,12 +147,14 @@ def muat_konfig() -> dict:
             data = json.loads(FILE_KONFIG.read_text(encoding="utf-8"))
             if isinstance(data, dict) and "dashboards" in data:
                 data.setdefault("aplikasi", {"nama": "Wistara Dashboard"})
+                if filtrasi.pastikan(data):
+                    simpan_konfig(data)
                 return data
         except Exception:  # noqa: BLE001
             pass
     awal = {
         "aplikasi": {"nama": "Wistara Dashboard"},
-        "dashboards": [dashboard_bawaan()],
+        "dashboards": [dashboard_bawaan(), filtrasi.bawaan()],
     }
     simpan_konfig(awal)
     return awal
@@ -3247,6 +3251,10 @@ def form_dashboard(prefix: str, d: dict | None = None) -> dict:
         else:
             sumber = "simulasi"
 
+    if sumber == "filtrasi":
+        return dict(nama=nama, ikon=ikon.strip(), deskripsi=deskripsi, warna=warna, sumber=sumber,
+                    upload=None, kolom={}, label=dict(LABEL_BAWAAN), format_nilai="angka",
+                    widget=[], valid=bool(nama.strip()))
     if sumber == "live":
         return form_live(prefix, d, nama, ikon, deskripsi, warna)
     if sumber == "log":
@@ -3409,7 +3417,9 @@ def halaman_admin() -> None:
         kolom.markdown(kartu_kpi(label, nilai, None, [], i == 0, PALET["Teal"]), unsafe_allow_html=True)
 
     st.write("")
-    t1, t2, t3, t4 = st.tabs(["Kelola dashboard", "Tambah dashboard", "Pengaturan", "Akun"])
+    t1, t2, t3, t4, t5 = st.tabs(["Kelola dashboard", "Tambah dashboard", "Pengaturan", "Akun", "Kendali filtrasi"])
+    with t5:
+        filtrasi.panel_kendali(rahasia, ambil_pin() != PIN_BAWAAN)
 
     with t1:
         hapus = next((d for d in daftar if d["id"] == st.session_state.hapus_id), None)
@@ -3449,6 +3459,8 @@ def halaman_admin() -> None:
                     sumber_txt = "Data simulasi"
                 elif d.get("sumber") == "live":
                     sumber_txt = f"Live ESP32 · topik {(d.get('live') or {}).get('topik', '-')}"
+                elif d.get("sumber") == "filtrasi":
+                    sumber_txt = "Alat filtrasi ESP32"
                 elif d.get("sumber") == "log":
                     sumber_txt = f"Log sensor · {d.get('nama_file') or 'CSV'}"
                 else:
@@ -3889,7 +3901,7 @@ if st.button("toggle_admin", key="toggle_admin") and boleh_admin(EMAIL):
 components.html(HOTKEY_JS, height=0)
 
 admin = st.session_state.admin_terbuka
-aktif = [d for d in KONFIG["dashboards"] if d.get("aktif")]
+aktif = [d for d in KONFIG["dashboards"] if d.get("aktif") and d.get("sumber") == "filtrasi"]
 dash = df = galat = filt = None
 nama_app = KONFIG["aplikasi"].get("nama", "Wistara Dashboard")
 
@@ -3920,7 +3932,9 @@ with st.sidebar:
             format_func=lambda i: f'{peta[i].get("ikon", "")}  {peta[i]["nama"]}'.strip(),
         )
         dash = peta[st.session_state["dash_terpilih"]]
-        if dash.get("sumber") == "live":
+        if dash.get("sumber") == "filtrasi":
+            filt = {}
+        elif dash.get("sumber") == "live":
             filt = filter_live(dash)
         elif dash.get("sumber") == "log":
             df, galat = muat_log(dash)
@@ -3955,6 +3969,8 @@ elif not aktif:
         "Hubungi admin untuk menambahkan atau mengaktifkan dashboard.</div>",
         unsafe_allow_html=True,
     )
+elif dash.get("sumber") == "filtrasi":
+    filtrasi.tampil(dash, pal, kepala_html, kartu_grafik, butir_sorot, tata, tombol_excel, bunyi_alarm)
 elif dash.get("sumber") == "live":
     render_live(dash, filt, pal)
 elif galat:
