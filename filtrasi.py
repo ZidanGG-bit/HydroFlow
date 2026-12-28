@@ -79,7 +79,7 @@ def air(p):
 
 
 def diagram(d, live, aksen):
-    panel, teks, garis = "#1C2B29", "#E7EFEA", "#4A6560"
+    panel, teks, garis = "#FFFFFF", "#1F2A30", "#9AA7AD"
     mode, t1, t2 = d["mode"], d["t1"], d["t2"]
     lsg, flt = mode == "LANGSUNG", mode == "FILTER"
 
@@ -107,14 +107,14 @@ def diagram(d, live, aksen):
                 f'<text x="{x}" y="{y-22}">{nama} {"buka" if buka else "tutup"}</text>')
 
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400">
-<style>text{{font:14px sans-serif;text-anchor:middle;fill:{teks}}}.n{{font-weight:bold;font-size:17px}}path{{fill:none}}
+<style>text{{font:17px sans-serif;text-anchor:middle;fill:{teks}}}.n{{font-weight:bold;font-size:17px}}path{{fill:none}}
 .g{{stroke:#fff;stroke-width:3;stroke-dasharray:8 20;animation:f 1s linear infinite}}@keyframes f{{to{{stroke-dashoffset:-28}}}}
 @media(prefers-reduced-motion:reduce){{.g{{animation:none}}}}</style>
 {pipa("M110 200H390", mode != "TAHAN", t1)}{pipa("M390 200V75H805V150", lsg, t1)}
 {pipa("M390 200V310H570", flt, t1)}{pipa("M570 310H805V250", flt, t2)}
 {tangki(20, 8, "Air baku")}{tangki(760, 100, "Air bersih")}
 <circle cx="170" cy="200" r="25" fill="{aksen if live and mode != "TAHAN" else panel}" stroke="{teks}" stroke-width="2"/>
-<path d="M162 188L184 200L162 212Z" stroke="{teks}" stroke-width="2"/><text x="170" y="248">Pompa P-01</text>
+<path d="M162 188L184 200L162 212Z" stroke="{"#FFFFFF" if live and mode != "TAHAN" else teks}" stroke-width="2"/><text x="170" y="248">Pompa P-01</text>
 {sensor(290, 200, "AT-01", t1, True)}{katup(520, 75, "XV-01", lsg)}{katup(460, 310, "XV-02", flt)}
 <rect x="535" y="278" width="70" height="64" fill="{panel}" stroke="{teks}" stroke-width="2"/>
 <path d="M535 278L605 342" stroke="{teks}" stroke-dasharray="5 4"/><text x="570" y="366">Filter</text>
@@ -198,12 +198,32 @@ def tampil(d_app, pal, kepala_html, kartu_grafik, butir, tata, tombol_excel, bun
         st.session_state[f"konteks_{did}"] = (
             f'{"DATA SIMULASI. " if demo else ""}Alat filtrasi {"online" if live else "tidak live"}. Turbidity 1 {d["t1"]:.0f}%, '
             f'Turbidity 2 {t2}, batas bersih {d["batas"]}%, aliran: {ket}.')
-        st.markdown('<div class="strip">'
-                    + butir("Turbidity 1", f'{d["t1"]:.0f}%', "kejernihan")
-                    + butir("Turbidity 2", t2, "setelah filter")
-                    + butir("Aliran" if live else "Aliran terakhir", ket, f'batas bersih {d["batas"]}%')
-                    + butir("Kendali", "Otomatis" if d["manual"] == "AUTO" else "Manual", d["manual"])
-                    + "</div>", unsafe_allow_html=True)
+        batas, t1 = d["batas"], d["t1"]
+        saring, tahan = mode == "FILTER", mode == "TAHAN"
+        aktif = "aktif" if live and not tahan else ""
+        belum = tahan or (saring and d["t2"] < batas)
+
+        def sebut(v):
+            return "Jernih" if v >= batas else "Agak keruh" if v >= batas - 30 else "Keruh"
+
+        def kotak(judul, hasil, keterangan, kelas):
+            return f'<div class="{kelas}">{judul}<b>{hasil}</b><small>{keterangan}</small></div>'
+
+        st.markdown(
+            '<div class="tahap">'
+            + kotak("1. Air masuk", "Berhenti" if tahan else "Mengalir", "dari bak air baku", aktif)
+            + kotak("2. Pemeriksaan pertama", sebut(t1), f"kejernihan {t1:.0f}%", aktif)
+            + kotak("3. Penyaringan", "Menyaring" if saring else "Dilewati" if mode == "LANGSUNG" else "Berhenti",
+                    "melalui filter", aktif if saring else "masalah" if tahan else "")
+            + kotak("4. Pemeriksaan kedua", sebut(d["t2"]) if saring else "-",
+                    f"kejernihan {t2}" if saring else "tidak dipakai", aktif if saring else "")
+            + kotak("5. Tangki bersih", "Belum terisi" if belum else "Menerima air",
+                    f"batas jernih {batas}%", "masalah" if belum else aktif)
+            + "</div>", unsafe_allow_html=True)
+        if not live:
+            st.caption("Ini data terakhir yang diterima, bukan kondisi sekarang.")
+        elif d["manual"] != "AUTO":
+            st.caption(f'Alat sedang dikendalikan manual: {d["manual"]}.')
         st.write("")
         macet = live and mode == "TAHAN" and d["manual"] != "STOP"
         if macet:
