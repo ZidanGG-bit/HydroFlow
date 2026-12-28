@@ -864,6 +864,38 @@ section[data-testid="stSidebar"], [class*="st-key-kartu_"], .kpi:not(.utama), .b
 .tahap div.masalah { border-top-color:#A32D25; }
 .stButton > button, [data-testid="stDownloadButton"] button { border-radius:999px; background:rgba(255,255,255,.7); }
 @media (prefers-reduced-motion:reduce) { .stApp::before, .stApp::after { animation:none; } }
+
+/* ===== lapisan maksimal ala iOS ===== */
+.stApp { background:linear-gradient(125deg,#E3F1FF,#F3E9FF,#FFEDE4,#E2F8F1); background-size:320% 320%;
+  animation:langit 24s ease infinite alternate; }
+@keyframes langit { to { background-position:100% 100%; } }
+.stApp::before { background:radial-gradient(circle at 30% 30%,#5AC8FA,#8E8CF8 55%,#C9B6FF); opacity:.75;
+  filter:blur(38px); animation-duration:13s; }
+.stApp::after { background:radial-gradient(circle at 60% 40%,#FFB199,#FF8FC7 50%,#7FE3C9); opacity:.7;
+  filter:blur(38px); animation-duration:17s; }
+section[data-testid="stSidebar"], [class*="st-key-kartu_"], .kpi:not(.utama), .butir, .tahap div, .st-key-baris_akun,
+.adm-bar, .sb-info, .kosong, .insight, .pil, [data-testid="stExpander"] details, [data-testid="stPopoverBody"] {
+  background:linear-gradient(135deg,rgba(255,255,255,.62),rgba(255,255,255,.24) 45%,rgba(255,255,255,.46));
+  backdrop-filter:blur(30px) saturate(220%) brightness(1.06); -webkit-backdrop-filter:blur(30px) saturate(220%) brightness(1.06);
+  border:1px solid rgba(255,255,255,.75);
+  box-shadow:0 14px 40px rgba(50,60,120,.16), inset 1.5px 1.5px 1px rgba(255,255,255,.95),
+             inset -1.5px -1.5px 1px rgba(255,255,255,.65), inset 0 0 22px rgba(255,255,255,.35); }
+@media (min-width:900px) { section[data-testid="stSidebar"] { margin:10px; height:calc(100vh - 20px); border-radius:32px; } }
+[class*="st-key-kartu_"], .tahap div, .butir, .kpi, [data-testid="stExpander"] details { border-radius:30px; }
+.tahap div, .butir, .kpi { position:relative; overflow:hidden; transition:transform .45s cubic-bezier(.34,1.8,.5,1); }
+.tahap div:hover, .butir:hover, .kpi:hover { transform:translateY(-4px) scale(1.025); }
+.tahap div::after, .butir::after, .kpi::after { content:""; position:absolute; top:0; bottom:0; width:55%; left:-80%;
+  pointer-events:none; transform:skewX(-20deg); animation:kilau 7s ease-in-out infinite;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.75),transparent); }
+@keyframes kilau { 0%,55% { left:-80%; } 100% { left:140%; } }
+.tahap div.aktif { box-shadow:0 14px 40px rgba(31,95,139,.28), inset 0 0 26px rgba(90,200,250,.35), inset 1.5px 1.5px 1px #fff; }
+.stButton > button, [data-testid="stDownloadButton"] button, [data-testid="stFormSubmitButton"] button,
+[data-baseweb="select"] > div, [data-baseweb="input"] > div {
+  border-radius:999px !important; background:rgba(255,255,255,.55) !important; border:1px solid rgba(255,255,255,.9) !important;
+  box-shadow:0 6px 18px rgba(50,60,120,.14), inset 1px 1px 1px #fff; transition:transform .4s cubic-bezier(.34,1.9,.5,1); }
+.stButton > button:hover, [data-testid="stDownloadButton"] button:hover { transform:scale(1.05); }
+.stButton > button:active, [data-testid="stDownloadButton"] button:active { transform:scale(.93); }
+@media (prefers-reduced-motion:reduce) { .stApp, .stApp::before, .stApp::after, .tahap div::after, .butir::after, .kpi::after { animation:none; } }
 </style>
 """
 
