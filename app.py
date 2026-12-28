@@ -849,22 +849,45 @@ section[data-testid="stSidebar"] { background:#ECEAE4; border-right:1px solid va
 
 CSS_CAIR = """
 <style>
-:root { --k1:rgba(255,255,255,.75); --k2:rgba(255,255,255,.38); --tepi:rgba(255,255,255,.95); --bayang:rgba(30,60,90,.14); }
-.stApp { background:radial-gradient(900px 600px at 0% 0%,#D9E7F2,transparent 70%),
-  radial-gradient(900px 700px at 100% 100%,#DCE3EA,transparent 70%),#EEF1F4; background-attachment:fixed; }
+:root { --k1:rgba(255,255,255,.72); --k2:rgba(255,255,255,.30); --tepi:rgba(255,255,255,.85); --bayang:rgba(15,35,60,.28);
+        --muted:#2E3D4A; }
+.stApp { background:radial-gradient(circle at 18% 22%,#5E86AD 0 9%,transparent 30%),
+  radial-gradient(circle at 82% 30%,#7A93B8 0 8%,transparent 32%),
+  radial-gradient(circle at 55% 85%,#4F7C93 0 10%,transparent 36%), #9AAFC2; background-attachment:fixed; }
+header[data-testid="stHeader"] { background:transparent; }
 section[data-testid="stSidebar"], [class*="st-key-kartu_"], .kpi:not(.utama), .butir, .tahap div, .st-key-baris_akun,
 .adm-bar, .sb-info, .kosong, .insight, .pil, [data-testid="stExpander"] details, [data-testid="stPopoverBody"],
-.stApp button, [data-baseweb="select"] > div, [data-baseweb="input"] > div {
-  background:linear-gradient(135deg,var(--k1),var(--k2)) !important;
-  backdrop-filter:blur(24px) saturate(180%); -webkit-backdrop-filter:blur(24px) saturate(180%);
+[data-testid="stAlertContainer"], .stApp button, [data-baseweb="select"] > div, [data-baseweb="input"] > div {
+  background:linear-gradient(135deg,var(--k1),var(--k2) 48%,var(--k1) 130%) !important;
+  backdrop-filter:blur(26px) saturate(210%) brightness(1.06); -webkit-backdrop-filter:blur(26px) saturate(210%) brightness(1.06);
   border:1px solid var(--tepi) !important;
-  box-shadow:0 8px 24px var(--bayang), inset 1px 1px 1px var(--tepi), inset 0 0 14px var(--k2) !important; }
+  box-shadow:0 14px 36px var(--bayang), inset 1.5px 1.5px 1px var(--tepi), inset -1.5px -1.5px 1px var(--k1),
+             inset 0 0 22px var(--k2) !important; }
+@media (min-width:900px) { section[data-testid="stSidebar"] { margin:10px; height:calc(100vh - 20px); border-radius:32px; } }
+[class*="st-key-kartu_"], .tahap div, .butir, .kpi, [data-testid="stExpander"] details { border-radius:30px; }
+.tahap div, .butir, .kpi { position:relative; overflow:hidden; transition:transform .45s cubic-bezier(.34,1.8,.5,1); }
+.tahap div:hover, .butir:hover, .kpi:hover { transform:translateY(-4px) scale(1.025); }
+.tahap div::after, .butir::after, .kpi::after { content:""; position:absolute; top:0; bottom:0; width:55%; left:-80%;
+  pointer-events:none; transform:skewX(-20deg); animation:kilau 7s ease-in-out infinite;
+  background:linear-gradient(90deg,transparent,var(--k1),transparent); }
+@keyframes kilau { 0%,55% { left:-80%; } 100% { left:140%; } }
 .tahap div.aktif { border-top:6px solid var(--aksen) !important; }
 .tahap div.masalah { border-top:6px solid #C4473D !important; }
-.tahap div, [class*="st-key-kartu_"] { border-radius:22px; }
-.stApp button { border-radius:999px !important; transition:transform .35s cubic-bezier(.34,1.8,.5,1); }
-.stApp button:hover { transform:scale(1.04); }
-.stApp button:active { transform:scale(.94); }
+.stApp button, [data-baseweb="select"] > div, [data-baseweb="input"] > div { border-radius:999px !important; }
+.stApp button { transition:transform .4s cubic-bezier(.34,1.9,.5,1); }
+.stApp button:hover { transform:scale(1.05); }
+.stApp button:active { transform:scale(.93); }
+@media (prefers-reduced-motion:reduce) { .tahap div::after, .butir::after, .kpi::after { animation:none; } }
+</style>
+"""
+
+CSS_CAIR_GELAP = """
+<style>
+:root { --k1:rgba(255,255,255,.17); --k2:rgba(255,255,255,.05); --tepi:rgba(255,255,255,.30); --bayang:rgba(0,0,0,.45);
+        --muted:#C3D0D9; }
+.stApp { background:radial-gradient(circle at 18% 22%,#2F5C86 0 9%,transparent 32%),
+  radial-gradient(circle at 82% 30%,#465A85 0 8%,transparent 34%),
+  radial-gradient(circle at 55% 85%,#1F5A68 0 10%,transparent 38%), #0D131A; background-attachment:fixed; }
 </style>
 """
 
@@ -881,6 +904,8 @@ section[data-testid="stSidebar"] { background:#161D23; }
 [data-baseweb="menu"] li * { color:var(--tinta) !important; }
 .pil.on, .alarm.ok, .status.on { color:#6FD6A4; }
 .pil.off, .alarm.bahaya, .status.blok, .menu-bahaya { color:#FF9D95; }
+[data-testid="stAlertContainer"] { background:#1F3040 !important; }
+[data-testid="stAlert"] :is(p,div,span) { color:var(--tinta) !important; }
 </style>
 """
 
@@ -923,7 +948,7 @@ def suntik_css(pal: dict, gaya: str = "Original") -> None:
     if st.session_state.get("pref_dasar") == "Gelap":
         gabung += CSS_GELAP
         if gaya == "Liquid Glass":
-            gabung += "<style>.stApp{background:radial-gradient(900px 600px at 0% 0%,#1F3347,transparent 70%),#10161B}</style>"
+            gabung += CSS_CAIR_GELAP
     gabung += css_pref()
     for kunci, token in (
         ("utama", "__UTAMA__"),
