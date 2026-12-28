@@ -596,11 +596,11 @@ HOTKEY_JS = """
 """
 
 
-GAYA_TEMA = ["Nyaman"]
+GAYA_TEMA = ["Nyaman", "Liquid Glass"]
 GAYA_INFO = {
     "Nyaman": "Terang, kalem, dan mudah dibaca.",
     "Original": "Tampilan standar: panel solid, tenang, dan hemat tenaga.",
-    "Liquid Glass": "Panel kaca buram dengan kilau lembut di atas latar bergradasi.",
+    "Liquid Glass": "Kaca bening di atas latar terang yang mengalir pelan.",
     "Aurora": "Kaca buram dengan latar aurora yang bergerak pelan.",
     "Senja": "Kaca buram dengan nuansa hangat jingga, merah muda, dan ungu.",
     "Neon": "Tepi menyala dan bayangan bercahaya bergaya malam kota.",
@@ -842,9 +842,34 @@ section[data-testid="stSidebar"] { background:#ECEAE4; border-right:1px solid va
 </style>
 """
 
+CSS_CAIR = """
+<style>
+.stApp { background:#EEF1F2; isolation:isolate; }
+.stApp::before, .stApp::after { content:""; position:fixed; z-index:-1; width:60vmax; height:60vmax; pointer-events:none;
+  border-radius:42% 58% 63% 37% / 45% 40% 60% 55%; filter:blur(55px); }
+.stApp::before { background:#A9D3EA; top:-20vmax; left:-10vmax; animation:cair 22s ease-in-out infinite alternate; }
+.stApp::after { background:#C5E2D6; bottom:-25vmax; right:-15vmax; animation:cair 28s ease-in-out infinite alternate-reverse; }
+@keyframes cair {
+  50%  { border-radius:63% 37% 42% 58% / 55% 62% 38% 45%; transform:translate(9vmax,6vmax) rotate(60deg) scale(1.08); }
+  100% { border-radius:38% 62% 55% 45% / 62% 38% 62% 38%; transform:translate(16vmax,-3vmax) rotate(130deg); }
+}
+header[data-testid="stHeader"] { background:transparent; }
+section[data-testid="stSidebar"], [class*="st-key-kartu_"], .kpi:not(.utama), .butir, .tahap div, .st-key-baris_akun,
+.adm-bar, .sb-info, .kosong, .insight, .pil {
+  background:rgba(255,255,255,.58); backdrop-filter:blur(20px) saturate(170%); -webkit-backdrop-filter:blur(20px) saturate(170%);
+  border-color:rgba(255,255,255,.9); box-shadow:0 8px 28px rgba(31,95,139,.12), inset 0 1px 0 #fff; }
+[class*="st-key-kartu_"], .tahap div, .butir, .kpi { border-radius:24px; }
+.tahap div { border-top-color:rgba(31,95,139,.18); }
+.tahap div.aktif { border-top-color:var(--aksen); }
+.tahap div.masalah { border-top-color:#A32D25; }
+.stButton > button, [data-testid="stDownloadButton"] button { border-radius:999px; background:rgba(255,255,255,.7); }
+@media (prefers-reduced-motion:reduce) { .stApp::before, .stApp::after { animation:none; } }
+</style>
+"""
+
 CSS_TEMA = {
     "Nyaman": CSS_NYAMAN,
-    "Liquid Glass": CSS_GLASS,
+    "Liquid Glass": CSS_NYAMAN + CSS_CAIR,
     "Aurora": CSS_GLASS + CSS_AURORA,
     "Senja": CSS_GLASS + CSS_SENJA,
     "Neon": CSS_NEON,
@@ -3988,7 +4013,7 @@ with st.sidebar:
 
 _aksen = st.session_state.get("pref_aksen", "Ikuti dashboard")
 pal = PALET[_aksen] if _aksen in PALET else PALET.get((dash or {}).get("warna"), PALET["Teal"])
-if st.session_state.get("gaya_tema") == "Nyaman":
+if st.session_state.get("gaya_tema") in GAYA_TEMA:
     pal = {**pal, "utama": "#1F5F8B", "tua": "#174A6E", "terang": "#1F5F8B"}
 suntik_css(pal, st.session_state.get("gaya_tema", "Nyaman"))
 
