@@ -878,6 +878,22 @@ section[data-testid="stSidebar"], [class*="st-key-kartu_"], .kpi:not(.utama), .b
 .stApp button:hover { transform:scale(1.05); }
 .stApp button:active { transform:scale(.93); }
 @media (prefers-reduced-motion:reduce) { .tahap div::after, .butir::after, .kpi::after { animation:none; } }
+/* jendela Tanya AI, Liquid Glass */
+div[role="dialog"] { background:linear-gradient(135deg,var(--k1),var(--k2) 50%,var(--k1) 130%) !important;
+  backdrop-filter:blur(34px) saturate(200%); -webkit-backdrop-filter:blur(34px) saturate(200%);
+  border:1px solid var(--tepi); border-radius:34px !important;
+  box-shadow:0 24px 70px var(--bayang), inset 1.5px 1.5px 1px var(--tepi), inset 0 0 30px var(--k2) !important; }
+div[role="dialog"] button, div[role="dialog"] [data-baseweb="input"] {
+  border-radius:999px !important; border:1px solid var(--tepi) !important;
+  background:linear-gradient(135deg,var(--k1),var(--k2)) !important;
+  box-shadow:0 6px 18px var(--bayang), inset 1px 1px 1px var(--tepi) !important;
+  transition:transform .4s cubic-bezier(.34,1.9,.5,1); }
+div[role="dialog"] [data-baseweb="base-input"], div[role="dialog"] input { background:transparent !important; }
+div[role="dialog"] button:hover { transform:scale(1.04); }
+div[role="dialog"] button:active { transform:scale(.94); }
+div[role="dialog"] button[kind*="primary"] { background:#1F5F8B !important; }
+div[role="dialog"] button[kind*="primary"] p { color:#fff !important; }
+div[role="dialog"] [data-testid="stChatMessage"] { background:var(--k2); border:1px solid var(--tepi); border-radius:24px; }
 </style>
 """
 
@@ -906,6 +922,11 @@ section[data-testid="stSidebar"] { background:#161D23; }
 .pil.off, .alarm.bahaya, .status.blok, .menu-bahaya { color:#FF9D95; }
 [data-testid="stAlertContainer"] { background:#1F3040 !important; }
 [data-testid="stAlert"] :is(p,div,span) { color:var(--tinta) !important; }
+/* jendela Tanya AI, mode gelap */
+div[role="dialog"] { background:var(--bg) !important; color:var(--tinta); }
+div[role="dialog"] :is(p,h1,h2,h3,li,input,button,label) { color:var(--tinta) !important; }
+div[role="dialog"] :is(button,[data-baseweb="input"],[data-baseweb="base-input"],input) { background:var(--panel); border-color:var(--garis2); }
+div[role="dialog"] input::placeholder { color:var(--muted); }
 </style>
 """
 
