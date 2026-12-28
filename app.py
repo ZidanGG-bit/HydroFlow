@@ -596,8 +596,9 @@ HOTKEY_JS = """
 """
 
 
-GAYA_TEMA = ["Original", "Liquid Glass", "Aurora", "Senja", "Neon", "AMOLED"]
+GAYA_TEMA = ["Nyaman"]
 GAYA_INFO = {
+    "Nyaman": "Terang, kalem, dan mudah dibaca.",
     "Original": "Tampilan standar: panel solid, tenang, dan hemat tenaga.",
     "Liquid Glass": "Panel kaca buram dengan kilau lembut di atas latar bergradasi.",
     "Aurora": "Kaca buram dengan latar aurora yang bergerak pelan.",
@@ -607,9 +608,9 @@ GAYA_INFO = {
 }
 REFRESH_PREF = {"Ikuti dashboard": None, "1 detik": 1, "2 detik": 2, "5 detik": 5, "10 detik": 10, "30 detik": 30}
 PREF_BAWAAN = {
-    "gaya_tema": KONFIG["aplikasi"].get("gaya") if KONFIG["aplikasi"].get("gaya") in GAYA_TEMA else "Original",
+    "gaya_tema": KONFIG["aplikasi"].get("gaya") if KONFIG["aplikasi"].get("gaya") in GAYA_TEMA else "Nyaman",
     "pref_aksen": "Ikuti dashboard",
-    "pref_font": "Normal",
+    "pref_font": "Besar",
     "pref_padat": "Nyaman",
     "pref_animasi": False,
     "pref_suara": False,
@@ -813,7 +814,36 @@ section[data-testid="stSidebar"] { background:#030303; border-right:1px solid #1
 </style>
 """
 
+CSS_NYAMAN = """
+<style>
+:root { --bg:#F6F5F1; --panel:#FFFFFF; --isian:#FFFFFF; --garis:#D8D6CF; --garis2:#B9B7AF;
+        --tinta:#1F2A30; --muted:#4F5D64; --aksen:#1F5F8B; --aksen-rgb:31,95,139; }
+.stApp, header[data-testid="stHeader"] { background:var(--bg); }
+section[data-testid="stSidebar"] { background:#ECEAE4; border-right:1px solid var(--garis); }
+.kpi.utama { background:var(--aksen); }
+.kpi:hover { transform:none; }
+.brand .logo { background:var(--aksen); }
+.pil.on, .alarm.ok, .status.on { color:#1E6B45; }
+.pil.off, .alarm.bahaya, .status.blok, .menu-bahaya { color:#A32D25; }
+.alarm.waspada { color:#7A5300; }
+[data-testid="stPopoverBody"] { background:#FFFFFF; }
+[data-baseweb="menu"] li:hover { background:#E8EEF2 !important; }
+.chip.datar, .status.off { background:#E8E6E0; }
+.butir .k, .butir .ket2, .sub-kartu, .pil { font-size:.85rem; }
+.butir .v { font-size:1.35rem; }
+.st-key-chat_float button p { color:#FFFFFF !important; }
+.tahap { display:flex; flex-wrap:wrap; gap:8px; margin:4px 0 8px; }
+.tahap div { flex:1; min-width:150px; background:#fff; border:1px solid var(--garis); border-top:6px solid #C9C7C0;
+             border-radius:10px; padding:10px 14px; }
+.tahap div.aktif { border-top-color:var(--aksen); }
+.tahap div.masalah { border-top-color:#A32D25; }
+.tahap b { display:block; font-size:1.25rem; margin-top:2px; }
+.tahap small { color:var(--muted); font-size:.85rem; }
+</style>
+"""
+
 CSS_TEMA = {
+    "Nyaman": CSS_NYAMAN,
     "Liquid Glass": CSS_GLASS,
     "Aurora": CSS_GLASS + CSS_AURORA,
     "Senja": CSS_GLASS + CSS_SENJA,
@@ -1061,12 +1091,12 @@ def tata(fig: go.Figure, tinggi: int = 330) -> go.Figure:
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         separators=",.",
-        font=dict(family="Plus Jakarta Sans, sans-serif", size=12, color="#B7C5C2"),
+        font=dict(family="Plus Jakarta Sans, sans-serif", size=14, color="#1F2A30"),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
-        hoverlabel=dict(bgcolor="#1B2928", bordercolor="#35504C", font=dict(size=12, color="#E6EEEC")),
+        hoverlabel=dict(bgcolor="#FFFFFF", bordercolor="#B9B7AF", font=dict(size=13, color="#1F2A30")),
     )
-    fig.update_xaxes(showgrid=False, linecolor="#2A3B39", tickfont=dict(color="#93A5A1"))
-    fig.update_yaxes(gridcolor="#1F2E2C", zeroline=False, tickfont=dict(color="#93A5A1"))
+    fig.update_xaxes(showgrid=False, linecolor="#B9B7AF", tickfont=dict(color="#4F5D64"))
+    fig.update_yaxes(gridcolor="#E2E0DA", zeroline=False, tickfont=dict(color="#4F5D64"))
     return fig
 
 
@@ -3694,7 +3724,6 @@ def menu_akun(email: str, nama_tampil: str, aktif_list: list) -> None:
         with t_tampil:
             st.selectbox("Gaya tema", GAYA_TEMA, key="gaya_tema", **simpan)
             st.caption(GAYA_INFO.get(st.session_state.get("gaya_tema"), ""))
-            st.selectbox("Warna aksen", PREF_PILIHAN["pref_aksen"], key="pref_aksen", **simpan)
             st.radio("Ukuran teks", PREF_PILIHAN["pref_font"], key="pref_font", horizontal=True, **simpan)
             st.radio("Kepadatan tampilan", PREF_PILIHAN["pref_padat"], key="pref_padat", horizontal=True, **simpan)
             st.toggle("Kurangi animasi", key="pref_animasi", **simpan)
@@ -3887,7 +3916,7 @@ for _k, _v in {
     "edit_id": None,
     "hapus_id": None,
     "tambah_n": 0,
-    "gaya_tema": KONFIG["aplikasi"].get("gaya", "Original"),
+    "gaya_tema": "Nyaman",
 }.items():
     st.session_state.setdefault(_k, _v)
 
@@ -3901,7 +3930,7 @@ if st.button("toggle_admin", key="toggle_admin") and boleh_admin(EMAIL):
 components.html(HOTKEY_JS, height=0)
 
 admin = st.session_state.admin_terbuka
-aktif = [d for d in KONFIG["dashboards"] if d.get("aktif") and d.get("sumber") == "filtrasi"]
+aktif = sorted((d for d in KONFIG["dashboards"] if d.get("aktif")), key=lambda d: d.get("sumber") != "filtrasi")
 dash = df = galat = filt = None
 nama_app = KONFIG["aplikasi"].get("nama", "Wistara Dashboard")
 
@@ -3959,7 +3988,9 @@ with st.sidebar:
 
 _aksen = st.session_state.get("pref_aksen", "Ikuti dashboard")
 pal = PALET[_aksen] if _aksen in PALET else PALET.get((dash or {}).get("warna"), PALET["Teal"])
-suntik_css(pal, st.session_state.get("gaya_tema", "Original"))
+if st.session_state.get("gaya_tema") == "Nyaman":
+    pal = {**pal, "utama": "#1F5F8B", "tua": "#174A6E", "terang": "#1F5F8B"}
+suntik_css(pal, st.session_state.get("gaya_tema", "Nyaman"))
 
 if admin:
     halaman_admin()
