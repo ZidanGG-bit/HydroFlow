@@ -8,3 +8,4 @@ plotly
 openpyxl
 scikit-learn==1.9.1
 google-genai
+ 
