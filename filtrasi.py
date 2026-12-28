@@ -8,6 +8,8 @@ import plotly.graph_objects as go
 import paho.mqtt.client as mqtt
 import streamlit as st
 
+from bahasa import t
+
 BROKER = "broker.emqx.io"
 BASE = "hydroflow-wistara/filter"
 WIB = timezone(timedelta(hours=7))
@@ -79,7 +81,8 @@ def air(p):
 
 
 def diagram(d, live, aksen):
-    panel, teks, garis = "#FFFFFF", "#1F2A30", "#9AA7AD"
+    gelap = st.session_state.get("pref_dasar") == "Gelap"
+    panel, teks, garis = ("#1E272E", "#E8EEF2", "#56656E") if gelap else ("#FFFFFF", "#1F2A30", "#9AA7AD")
     mode, t1, t2 = d["mode"], d["t1"], d["t2"]
     lsg, flt = mode == "LANGSUNG", mode == "FILTER"
 
@@ -104,7 +107,7 @@ def diagram(d, live, aksen):
     def katup(x, y, nama, buka):
         isi = aksen if buka else panel
         return (f'<path d="M{x-18} {y-13}L{x+18} {y+13}V{y-13}L{x-18} {y+13}Z" fill="{isi}" stroke="{teks}" stroke-width="2"/>'
-                f'<text x="{x}" y="{y-22}">{nama} {"buka" if buka else "tutup"}</text>')
+                f'<text x="{x}" y="{y-22}">{nama} {t("buka" if buka else "tutup")}</text>')
 
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400">
 <style>text{{font:17px sans-serif;text-anchor:middle;fill:{teks}}}.n{{font-weight:bold;font-size:17px}}path{{fill:none}}
@@ -112,12 +115,12 @@ def diagram(d, live, aksen):
 @media(prefers-reduced-motion:reduce){{.g{{animation:none}}}}</style>
 {pipa("M110 200H390", mode != "TAHAN", t1)}{pipa("M390 200V75H805V150", lsg, t1)}
 {pipa("M390 200V310H570", flt, t1)}{pipa("M570 310H805V250", flt, t2)}
-{tangki(20, 8, "Air baku")}{tangki(760, 100, "Air bersih")}
+{tangki(20, 8, t("Air baku"))}{tangki(760, 100, t("Air bersih"))}
 <circle cx="170" cy="200" r="25" fill="{aksen if live and mode != "TAHAN" else panel}" stroke="{teks}" stroke-width="2"/>
-<path d="M162 188L184 200L162 212Z" stroke="{"#FFFFFF" if live and mode != "TAHAN" else teks}" stroke-width="2"/><text x="170" y="248">Pompa P-01</text>
+<path d="M162 188L184 200L162 212Z" stroke="{"#FFFFFF" if live and mode != "TAHAN" else teks}" stroke-width="2"/><text x="170" y="248">{t("Pompa")} P-01</text>
 {sensor(290, 200, "AT-01", t1, True)}{katup(520, 75, "XV-01", lsg)}{katup(460, 310, "XV-02", flt)}
 <rect x="535" y="278" width="70" height="64" fill="{panel}" stroke="{teks}" stroke-width="2"/>
-<path d="M535 278L605 342" stroke="{teks}" stroke-dasharray="5 4"/><text x="570" y="366">Filter</text>
+<path d="M535 278L605 342" stroke="{teks}" stroke-dasharray="5 4"/><text x="570" y="366">{t(t("Filter"))}</text>
 {sensor(685, 310, "AT-02", t2, flt)}</svg>'''
     b64 = base64.b64encode(svg.encode()).decode()
     st.markdown(f'<img alt="Diagram instalasi" style="width:100%" src="data:image/svg+xml;base64,{b64}">',
@@ -153,81 +156,52 @@ def simulasi(detik):
     return {"t1": t1, "t2": min(96.0, t1 + 45), "mode": mode, "batas": 80, "manual": "AUTO"}
 
 
-def kinerja(df, butir):
-    saring = df[df["Mode"] == "FILTER"]
-    pindah = df["Mode"].ne(df["Mode"].shift())
-    naik = "-" if saring.empty else f'{(saring["Turb 2"] - saring["Turb 1"]).mean():+.0f} poin'
-    st.markdown('<div class="strip">'
-                + butir("Kenaikan oleh filter", naik, "rata-rata Turbidity 2 dikurangi 1")
-                + butir("Langsung ke tangki", f'{df["Mode"].eq("LANGSUNG").mean() * 100:.0f}%', "dari data tercatat")
-                + butir("Lewat filter", f'{df["Mode"].eq("FILTER").mean() * 100:.0f}%', "dari data tercatat")
-                + butir("Pompa tertahan", f'{int((pindah & df["Mode"].eq("TAHAN")).sum())} kali', "termasuk perintah stop")
-                + "</div>", unsafe_allow_html=True)
-
-
-LOGIKA = """
-1. Air baku dipompa melewati Turbidity 1.
-2. Jika kejernihan mencapai batas bersih, katup langsung terbuka dan air masuk tangki.
-3. Jika belum, air melewati filter lalu dibaca Turbidity 2.
-4. Jika Turbidity 2 tetap di bawah batas selama 15 detik, pompa berhenti 60 detik lalu mencoba lagi.
-
-Persentase kejernihan adalah skala hasil kalibrasi, bukan NTU.
-"""
-
-
 def tampil(d_app, pal, kepala_html, kartu_grafik, butir, tata, tombol_excel, bunyi):
     did = d_app["id"]
-    demo = st.toggle("Mode simulasi (tanpa alat)", key=f"demo_{did}")
+    d_app = {**d_app, "nama": t(d_app["nama"]),
+             "deskripsi": t("Perjalanan air dari masuk, diperiksa, disaring, sampai tangki bersih")}
+    demo = st.toggle(t("Mode simulasi (tanpa alat)"), key=f"demo_{did}")
 
     def isi():
         s = pusat()
         d = simulasi(time.time()) if demo else s["data"]
         live = demo or (s["broker"] and s["status"] == "online" and time.time() - s["waktu"] < 8)
-        pil = ('<span class="pil aksen">Simulasi, bukan data alat</span>' if demo
-               else '<span class="pil on">Alat online</span>' if live
-               else '<span class="pil off">Data tidak live</span>')
-        st.markdown(kepala_html(d_app, pil), unsafe_allow_html=True)
+        status = "Simulasi, bukan data alat" if demo else "Alat online" if live else "Data tidak live"
+        st.markdown(kepala_html(d_app, f'<span class="pil">{t(status)}</span>'), unsafe_allow_html=True)
         if not d:
             st.session_state[f"konteks_{did}"] = "Belum ada data dari alat filtrasi."
-            st.info("Menunggu data pertama dari ESP32.")
+            st.info(t("Menunggu data pertama dari ESP32."))
             return
-        mode = d["mode"]
-        ket = {"LANGSUNG": "Langsung ke tangki", "FILTER": "Lewat filter",
-               "TAHAN": "Pompa berhenti" if d["manual"] == "STOP" else "Filter perlu dicek"}.get(mode, "-")
-        t2 = f'{d["t2"]:.0f}%' if mode == "FILTER" else "-"
-        st.session_state[f"konteks_{did}"] = (
-            f'{"DATA SIMULASI. " if demo else ""}Alat filtrasi {"online" if live else "tidak live"}. Turbidity 1 {d["t1"]:.0f}%, '
-            f'Turbidity 2 {t2}, batas bersih {d["batas"]}%, aliran: {ket}.')
-        batas, t1 = d["batas"], d["t1"]
+        mode, batas, t1, t2 = d["mode"], d["batas"], d["t1"], d["t2"]
         saring, tahan = mode == "FILTER", mode == "TAHAN"
         aktif = "aktif" if live and not tahan else ""
-        belum = tahan or (saring and d["t2"] < batas)
+        belum = tahan or (saring and t2 < batas)
+        st.session_state[f"konteks_{did}"] = (
+            f'{"DATA SIMULASI. " if demo else ""}{"Live" if live else "Tidak live"}. Mode {mode}, '
+            f'Turbidity 1 {t1:.0f}%, Turbidity 2 {t2:.0f}%, batas {batas}%.')
 
         def sebut(v):
-            return "Jernih" if v >= batas else "Agak keruh" if v >= batas - 30 else "Keruh"
+            return t("Jernih" if v >= batas else "Agak keruh" if v >= batas - 30 else "Keruh")
 
-        def kotak(judul, hasil, keterangan, kelas):
-            return f'<div class="{kelas}">{judul}<b>{hasil}</b><small>{keterangan}</small></div>'
+        def kotak(no, judul, hasil, ket, kelas):
+            return f'<div class="{kelas}">{no}. {t(judul)}<b>{hasil}</b><small>{ket}</small></div>'
 
         st.markdown(
             '<div class="tahap">'
-            + kotak("1. Air masuk", "Berhenti" if tahan else "Mengalir", "dari bak air baku", aktif)
-            + kotak("2. Pemeriksaan pertama", sebut(t1), f"kejernihan {t1:.0f}%", aktif)
-            + kotak("3. Penyaringan", "Menyaring" if saring else "Dilewati" if mode == "LANGSUNG" else "Berhenti",
-                    "melalui filter", aktif if saring else "masalah" if tahan else "")
-            + kotak("4. Pemeriksaan kedua", sebut(d["t2"]) if saring else "-",
-                    f"kejernihan {t2}" if saring else "tidak dipakai", aktif if saring else "")
-            + kotak("5. Tangki bersih", "Belum terisi" if belum else "Menerima air",
-                    f"batas jernih {batas}%", "masalah" if belum else aktif)
+            + kotak(1, "Air masuk", t("Berhenti" if tahan else "Mengalir"), t("Air baku"), aktif)
+            + kotak(2, "Pemeriksaan pertama", sebut(t1), f'{t("kejernihan")} {t1:.0f}%', aktif)
+            + kotak(3, "Penyaringan", t("Menyaring" if saring else "Dilewati" if mode == "LANGSUNG" else "Berhenti"),
+                    t("Filter"), aktif if saring else "masalah" if tahan else "")
+            + kotak(4, "Pemeriksaan kedua", sebut(t2) if saring else "-",
+                    f'{t("kejernihan")} {t2:.0f}%' if saring else t("tidak dipakai"), aktif if saring else "")
+            + kotak(5, "Tangki bersih", t("Belum terisi" if belum else "Menerima air"),
+                    f'{t("batas jernih")} {batas}%', "masalah" if belum else aktif)
             + "</div>", unsafe_allow_html=True)
         if not live:
-            st.caption("Ini data terakhir yang diterima, bukan kondisi sekarang.")
-        elif d["manual"] != "AUTO":
-            st.caption(f'Alat sedang dikendalikan manual: {d["manual"]}.')
-        st.write("")
-        macet = live and mode == "TAHAN" and d["manual"] != "STOP"
+            st.caption(t("Ini data terakhir yang diterima, bukan kondisi sekarang."))
+        macet = live and tahan and d["manual"] != "STOP"
         if macet:
-            st.markdown('<div class="alarm bahaya">Hasil filter masih keruh. Periksa atau bersihkan filter.</div>',
+            st.markdown(f'<div class="alarm bahaya">{t("Hasil filter masih keruh. Periksa atau bersihkan filter.")}</div>',
                         unsafe_allow_html=True)
             if not st.session_state.get("filtrasi_macet") and st.session_state.get("pref_suara"):
                 bunyi()
@@ -237,19 +211,14 @@ def tampil(d_app, pal, kepala_html, kartu_grafik, butir, tata, tombol_excel, bun
         if s["riwayat"] and not demo:
             df = pd.DataFrame(list(s["riwayat"]))
             df["Jam"] = df["Jam"].dt.tz_localize(None)
-            kinerja(df, butir)
-            st.write("")
             fig = go.Figure()
-            fig.add_scatter(x=df["Jam"], y=df["Turb 1"], name="Turbidity 1", line=dict(color="#C9935A"))
-            fig.add_scatter(x=df["Jam"], y=df["Turb 2"], name="Turbidity 2", line=dict(color=pal["terang"]))
+            fig.add_scatter(x=df["Jam"], y=df["Turb 1"], name=t("Sebelum filter"), line=dict(color="#B07D48"))
+            fig.add_scatter(x=df["Jam"], y=df["Turb 2"], name=t("Sesudah filter"), line=dict(color=pal["terang"]))
             fig.update_yaxes(range=[0, 105], ticksuffix="%")
-            kartu_grafik(did, "riwayat", "Riwayat kejernihan", "Data live sejak aplikasi menyala", tata(fig, 280))
-            st.download_button("Unduh data (CSV)", df.to_csv(index=False), "filtrasi.csv", "text/csv",
-                               key=f"csv_{did}")
-            tombol_excel("Unduh data (Excel)", {"Filtrasi": df}, "filtrasi.xlsx", f"xlsx_{did}")
-        if s["kejadian"] and not demo:
-            st.text("Perpindahan aliran\n" + "\n".join(list(s["kejadian"])[:8]))
+            kartu_grafik(did, "riwayat", t("Riwayat kejernihan"), "", tata(fig, 280))
+            st.download_button(t("Unduh data (CSV)"), df.to_csv(index=False), "filtrasi.csv", "text/csv", key=f"csv_{did}")
+            tombol_excel("Excel", {"Filtrasi": df}, "filtrasi.xlsx", f"xlsx_{did}")
 
     st.fragment(run_every=2)(isi)()
-    with st.expander("Cara kerja alat"):
-        st.markdown(LOGIKA)
+    with st.expander(t("Cara kerja alat")):
+        st.write(t("LOGIKA"))
